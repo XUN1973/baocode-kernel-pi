@@ -260,8 +260,8 @@ test("the effort levels of a model are chosen in the window, and reach BaoCode a
   // At once, before pi was asked; then with what pi says, shown in the window as well.
   await w.toggle("vendor/x:free", true);
   expect(reports[0]).toMatchObject({ models: [{ id: ref }], effortsByModel: {} });
-  expect(await w.read()).toContain('"levels":["off","minimal","low","medium","high"],"custom":false');
-  expect(reports.at(-1).effortsByModel[ref].map((e: any) => e.id)).toEqual(["off", "minimal", "low", "medium", "high"]);
+  expect(await w.read()).toContain('"levels":["off","minimal","low","medium","high","xhigh"],"custom":false');
+  expect(reports.at(-1).effortsByModel[ref].map((e: any) => e.id)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
   const chosen = await w.levels("vendor/x:free", ["max", "low", "nonsense"]);
   expect(chosen[0]).toMatchObject({ levels: ["low", "max"], custom: true });
@@ -276,7 +276,7 @@ test("the effort levels of a model are chosen in the window, and reach BaoCode a
   expect(model.requests.map((r) => r.body.reasoning_effort)).toEqual(["max", "low"]);
 
   const again = await openWindow(id);
-  expect((await again.levels("vendor/x:free", null))[0]).toMatchObject({ levels: ["off", "minimal", "low", "medium", "high"], custom: false });
+  expect((await again.levels("vendor/x:free", null))[0]).toMatchObject({ levels: ["off", "minimal", "low", "medium", "high", "xhigh"], custom: false });
   await again.close();
 }, 30_000);
 
@@ -302,5 +302,19 @@ test("a gateway's name for a model is known by the model's own", async () => {
   box.host.config = { baseUrl: base(), models: "deepseek-v4.1-flash, global:deepseek-v4.1-flash, vendor/deepseek-v4.1-flash:free, global:deepseek-v4.1-flash-sg" };
   box.host.secrets = { apiKey: "k" };
   const { effortsByModel } = await getModels(box.host);
-  for (const levels of Object.values(effortsByModel!)) expect(levels.map((l) => l.id)).toEqual(["off", "low", "high", "max"]);
+  for (const levels of Object.values(effortsByModel!)) expect(levels.map((l) => l.id)).toEqual(["off", "low", "high", "xhigh", "max"]);
 });
+
+test("xhigh is there for every model without being set, and reaches the provider", async () => {
+  box.host.config = { baseUrl: base(), models: "org/m1, deepseek-v4.1-flash" };
+  box.host.secrets = { apiKey: "k" };
+  const s = session(box, { model: "org/m1", effort: "xhigh" });
+  expect((await s.send("one")).notices).toEqual([]);
+  await s.kernel.select!("effort", "high");
+  await s.send("two");
+  await s.kernel.select!("model", "deepseek-v4.1-flash");
+  await s.kernel.select!("effort", "xhigh");
+  await s.send("three");
+  await s.kernel.dispose!();
+  expect(model.requests.map((r) => [r.body.model, r.body.reasoning_effort])).toEqual([["org/m1", "xhigh"], ["org/m1", "high"], ["deepseek-v4.1-flash", "xhigh"]]);
+}, 30_000);

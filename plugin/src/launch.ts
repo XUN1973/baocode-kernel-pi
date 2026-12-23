@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pickEffort, piEnv, toolArgs } from "./map.ts";
 import { writeExtension } from "./extension.ts";
 import { findPi, PiProcess } from "./rpc.ts";
-import { providerSetup, type Provider } from "./settings.ts";
+import { LEVELS, providerSetup, type Provider } from "./settings.ts";
 
 export const INSTALL_COMMAND = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
 
@@ -148,11 +148,19 @@ export async function applyModel(
   }
   const { levels } = await pi.request({ type: "get_available_thinking_levels" });
   const wanted = effort && effort !== "auto" ? effort : undefined;
+  const chosen = provider.models.find((m) => m.id === modelId)?.efforts;
+  // xhigh is offered for every model that thinks, also where pi's catalogue has none
+  // of it. It is then only ever used when asked for, never fallen back to.
+  const offered = chosen || levels.length < 2 ? levels : LEVELS.filter((l) => l === "xhigh" || levels.includes(l));
+  if (wanted === "xhigh" && !levels.includes(wanted) && offered.includes(wanted)) {
+    const models = provider.models.map((m) => (m.id === modelId ? { ...m, efforts: offered } : m));
+    return applyModel(pi, { ...provider, models }, modelId, effort, sent);
+  }
   const level = wanted ? pickEffort(wanted, levels) : (state.thinkingLevel as string);
   if (wanted) await pi.request({ type: "set_thinking_level", level });
   return {
     model,
-    levels,
+    levels: offered,
     effort: level,
     ...(wanted && wanted !== level ? { warning: `${model.name} has no "${wanted}" effort: using "${level}".` } : {}),
   };
