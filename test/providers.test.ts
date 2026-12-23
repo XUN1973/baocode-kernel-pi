@@ -56,7 +56,8 @@ afterEach(() => {
 const base = () => `http://127.0.0.1:${gateway.port}`;
 const run = (id: string) => runAction(box.host, id, new AbortController().signal);
 const card = () => panel.cards.at(-1)!;
-const rows = () => card().rows!.map((r) => [r.label, r.value, r.action?.id.split(":")[0]]);
+const zh = (text: any) => (typeof text === "string" ? text : text.zh);
+const rows = () => card().rows!.map((r) => [zh(r.label), zh(r.value), r.action?.id.split(":")[0]]);
 const buttons = () => card().actions!.map((a) => a.id.split(":")[0]);
 
 async function add(key = "k-added") {
@@ -71,14 +72,25 @@ test("a provider added on the page: fetched, enabled, used, taken away", async (
   expect(asked[0]).toMatchObject({ path: "/v1/models" });
   expect(asked[0]!.headers.get("authorization")).toBe("Bearer k-added");
   expect(card().badge?.tone).toBe("warning");
-  expect(rows().slice(4, 6)).toEqual([["vendor/x:free", "1M", "on"], ["b", "", "on"]]);
+  // Folded: the first few, below the count and the search.
+  expect(rows().slice(4)).toEqual([
+    ["模型列表", "已启用 0 个，共 12 个", "all"], ["搜索", "按模型 ID 查找", "search"],
+    ["vendor/x:free", "1M", "on"], ["b", "", "on"], ["m0", "", "on"], ["m1", "", "on"], ["m2", "", "on"],
+  ]);
 
   await run(`on:${id}:vendor/x:free`);
   await run(`on:${id}:b`);
   expect(card().badge?.tone).toBe("success");
+  await run(`on:${id}:m9`);
+  // Enabled ones come first while folded; unfolded, each stays in its place.
+  expect(rows().slice(6).map((r) => r[0])).toEqual(["vendor/x:free", "b", "m9", "m0", "m1"]);
   await run(`all:${id}`);
-  expect(rows().slice(4)).toEqual([["vendor/x:free", "1M", "off"], ["b", "", "off"]]);
-  expect(buttons()).toEqual(["test", "testall", "search", "all", "manual", "fetch", "delete"]);
+  expect(rows().slice(6, -1).map((r) => r[0])).toEqual(["vendor/x:free", "b", ...Array.from({ length: 10 }, (_, i) => `m${i}`)]);
+  expect([rows()[4]![2], rows().at(-1)![2]]).toEqual(["all", "all"]);
+  await run(`all:${id}`);
+  expect(rows().length).toBe(11);
+  await run(`off:${id}:m9`);
+  expect(buttons()).toEqual(["test", "testall", "manual", "fetch", "delete"]);
   expect((await getModels(box.host)).models.map((m) => [m.id, m.label])).toEqual([[`${id}:vendor/x:free`, "vendor/x:free"], [`${id}:b`, "b"]]);
 
   const s = session(box, { model: `${id}:vendor/x:free` });
@@ -101,7 +113,7 @@ test("models by hand, searched, tested, and kept when fetched again", async () =
   await run(`manual:${id}`);
   answers = ["MIN"];
   await run(`search:${id}`);
-  expect(rows().slice(4)).toEqual([["mine", "200K", "off"]]);
+  expect(rows().slice(4)).toEqual([["模型列表", "已启用 2 个，共 13 个", "all"], ["搜索", "“MIN”：找到 1 个", "search"], ["mine", "200K", "off"]]);
   await run(`search:${id}`);
   await run(`fetch:${id}`);
   expect((await readEntries(box.host)).at(-1)!.provider!.models).toEqual([{ id: "mine", contextWindow: 200_000 }, { id: "b" }]);
@@ -110,8 +122,8 @@ test("models by hand, searched, tested, and kept when fetched again", async () =
   expect(model.requests.map((r) => r.body.model).sort()).toEqual(["b", "mine"]);
   model.steps.push({ status: 400 });
   expect(await run(`test:${id}`)).toMatchObject({ ok: false, message: expect.stringContaining("mine: ") });
-  const tones = (await getStatus(box.host)).cards.at(-1)!.rows!.filter((r) => ["b", "mine"].includes(String(r.label))).map((r) => [r.label, r.badge?.tone]);
-  expect(tones).toEqual([["mine", "error"], ["b", "success"]]);
+  const tones = (await getStatus(box.host)).cards.at(-1)!.rows!.filter((r) => ["b", "mine"].includes(String(r.label))).map((r) => [r.label, r.badge?.tone, /^\d+\.\d s/.test(String(r.value))]);
+  expect(tones).toEqual([["mine", "error", false], ["b", "success", true]]);
 });
 
 test("its name, address, protocol and key are changed one by one; a cancelled dialog changes nothing", async () => {
@@ -154,7 +166,7 @@ test("the settings form's provider takes its models from upstream too", async ()
   expect(await run("fetch:main")).toMatchObject({ ok: true });
   await run("on:main:b");
   // In the form is where a model named there is taken out.
-  expect(rows().slice(3)).toEqual([["named", "", undefined], ["b", "", "off"]]);
+  expect(rows().slice(5, 7)).toEqual([["named", "", undefined], ["b", "", "off"]]);
   expect(buttons()).not.toContain("delete");
   const { id } = await add();
   await run(`on:${id}:b`);

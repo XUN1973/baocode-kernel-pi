@@ -1,14 +1,16 @@
-import type { KernelHostContext, PluginActionResult, PluginActionSpec, PluginStatusBadge, PluginStatusCard, PluginStatusRow } from "@baocode/kernel-sdk";
+import type { KernelHostContext, PluginActionResult, PluginActionSpec, PluginStatusCard, PluginStatusRow } from "@baocode/kernel-sdk";
 import { type Entry, MAIN, modelRef, readEntries, readStore, secretKey, type StoredModel, updateModels, writeStore } from "./providers.ts";
 import { PROTOCOLS, type Protocol, readBaseUrl, readModels, sayIn } from "./settings.ts";
 import { auxiliaryPrompt, getModels, getStatus, installPi } from "./status.ts";
 import { fetchModels, guessProtocol } from "./upstream.ts";
 
-/** What the page shows beyond the enabled models, until BaoCode is closed. */
+/** Which lists of models are unfolded or searched, until BaoCode is closed. */
 const views = new Map<string, { all?: boolean; query?: string }>();
 /** What the last test of a model came to, by its ref. */
-const tested = new Map<string, PluginStatusBadge>();
+const tested = new Map<string, { failed: boolean; seconds: string }>();
 
+/** Models a folded list shows, and the most an unfolded one does. */
+const FOLDED_ROWS = 5;
 const MAX_ROWS = 100;
 const protocols = Object.keys(PROTOCOLS) as Protocol[];
 const nextProtocol = (protocol: Protocol) => protocols[(protocols.indexOf(protocol) + 1) % protocols.length]!;
@@ -22,39 +24,26 @@ export const addRow = (count: number): PluginStatusRow => ({
 export const providerCards = (entries: Entry[], ready: boolean) => entries.map((entry) => providerCard(entry, ready));
 
 function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
-  const { id, connection, catalogue } = entry;
+  const { id, connection } = entry;
   const main = id === MAIN;
   const edit = (what: string): Partial<PluginStatusRow> =>
     main ? {} : { action: { id: `${what}:${id}`, label: { en: "Edit", zh: "修改" } } };
-  const next = nextProtocol(entry.protocol);
   const rows: PluginStatusRow[] = [
     ...(main ? [] : [{ label: { en: "Name", zh: "名称" }, value: entry.name, ...edit("name") }]),
     {
       label: { en: "Protocol", zh: "协议" },
       value: PROTOCOLS[entry.protocol]?.label ?? entry.protocol,
-      ...(main ? {} : { action: { id: `protocol:${id}`, label: { en: `Switch to ${PROTOCOLS[next].label}`, zh: `改为 ${PROTOCOLS[next].label}` } } }),
+      ...(main ? {} : { action: { id: `protocol:${id}`, label: { en: "Switch", zh: "切换" } } }),
     },
     { label: "Base URL", value: entry.baseUrl || PROTOCOLS[entry.protocol]?.official || "", monospace: true, ...edit("url") },
     { label: "API Key", value: entry.hasKey ? "••••••••" : { en: "Not set", zh: "未填写" }, ...edit("key") },
     ...modelRows(entry),
   ];
-  const view = views.get(id) ?? {};
-  const idle = catalogue.filter((m) => !m.enabled).length;
   const actions: PluginActionSpec[] = [];
   if (connection) {
     if (entry.provider && ready) {
       actions.push({ id: main ? "test" : `test:${id}`, label: { en: "Test connection", zh: "测试连接" }, icon: "plug" });
-      if (entry.provider.models.length > 1) actions.push({ id: `testall:${id}`, label: { en: "Test all enabled", zh: "批量测试" } });
-    }
-    if (catalogue.length > 10 || view.query) {
-      actions.push(
-        view.query
-          ? { id: `search:${id}`, label: { en: `Clear "${view.query}"`, zh: `清除搜索“${view.query}”` }, icon: "close" }
-          : { id: `search:${id}`, label: { en: "Search", zh: "搜索模型" }, icon: "search" },
-      );
-    }
-    if (idle > 0 && !view.query) {
-      actions.push({ id: `all:${id}`, label: view.all ? { en: "Enabled only", zh: "只看已启用" } : { en: `Show all (${catalogue.length})`, zh: `显示全部（${catalogue.length}）` } });
+      if (entry.provider.models.length > 1) actions.push({ id: `testall:${id}`, label: { en: "Test all enabled", zh: "批量测试" }, icon: "pulse" });
     }
     actions.push(
       { id: `manual:${id}`, label: { en: "Add by hand", zh: "手动添加" }, icon: "add" },
@@ -81,27 +70,57 @@ function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
   };
 }
 
+/** The list of models: its count and search stay above it, so that they do not move when it unfolds. */
 function modelRows({ id, catalogue }: Entry): PluginStatusRow[] {
+  const total = catalogue.length;
+  if (total === 0) return [];
   const { all, query } = views.get(id) ?? {};
-  const shown = catalogue
-    .filter((m) => (query ? m.id.toLowerCase().includes(query.toLowerCase()) : all || m.enabled))
-    .sort((a, b) => Number(b.enabled ?? false) - Number(a.enabled ?? false));
-  const rows = shown.slice(0, MAX_ROWS).map((model): PluginStatusRow => {
-    const badge = tested.get(modelRef(id, model.id)) ?? (model.enabled ? { label: { en: "Enabled", zh: "已启用" }, tone: "accent" as const } : undefined);
-    return {
-      label: model.id,
-      value: model.contextWindow ? size(model.contextWindow) : "",
-      ...(badge ? { badge } : {}),
-      // One named in the settings form is taken out there.
-      ...(model.fixed
-        ? {}
-        : { action: model.enabled ? { id: `off:${id}:${model.id}`, label: { en: "Disable", zh: "停用" } } : { id: `on:${id}:${model.id}`, label: { en: "Enable", zh: "启用" } } }),
-    };
-  });
-  const more = shown.length - rows.length;
-  if (more > 0) rows.push({ label: "…", value: { en: `${more} more: search for them`, zh: `还有 ${more} 个，请用搜索查找` } });
-  if (query && shown.length === 0) rows.push({ label: { en: "Models", zh: "模型" }, value: { en: `None has "${query}"`, zh: `没有包含“${query}”的模型` } });
+  const enabled = catalogue.filter((m) => m.enabled);
+  const folds = total > FOLDED_ROWS;
+  const found = query
+    ? catalogue.filter((m) => m.id.toLowerCase().includes(query.toLowerCase()))
+    : all
+      ? catalogue // As upstream has them: a row stays where it is when clicked.
+      : [...enabled, ...catalogue.filter((m) => !m.enabled)];
+  const shown = found.slice(0, query || all ? MAX_ROWS : FOLDED_ROWS);
+  const fold = { id: `all:${id}`, label: all ? { en: "Collapse", zh: "收起" } : { en: "Show all", zh: "展开全部" } };
+  const rows: PluginStatusRow[] = [
+    {
+      label: { en: "Models", zh: "模型列表" },
+      value: { en: `${enabled.length} of ${total} enabled`, zh: `已启用 ${enabled.length} 个，共 ${total} 个` },
+      ...(folds ? { action: { ...fold, disabled: Boolean(query) } } : {}),
+    },
+  ];
+  if (folds) {
+    rows.push({
+      label: { en: "Search", zh: "搜索" },
+      value: query ? { en: `"${query}": ${found.length} found`, zh: `“${query}”：找到 ${found.length} 个` } : { en: "By model ID", zh: "按模型 ID 查找" },
+      action: { id: `search:${id}`, label: query ? { en: "Clear", zh: "清除" } : { en: "Search", zh: "搜索" } },
+    });
+  }
+  rows.push(...shown.map((model) => modelRow(id, model)));
+  const more = found.length - shown.length;
+  if (more > 0 && (query || all)) rows.push({ label: "…", value: { en: `${more} more: search for them`, zh: `还有 ${more} 个，请用搜索查找` } });
+  if (folds && all && !query) rows.push({ label: { en: "End of list", zh: "列表末尾" }, value: { en: `${shown.length} shown`, zh: `已显示 ${shown.length} 个` }, action: fold });
   return rows;
+}
+
+function modelRow(id: string, model: Entry["catalogue"][number]): PluginStatusRow {
+  const test = tested.get(modelRef(id, model.id));
+  const badge: PluginStatusRow["badge"] = test?.failed
+    ? { label: { en: "Failed", zh: "测试失败" }, tone: "error" }
+    : model.enabled
+      ? { label: { en: "Enabled", zh: "已启用" }, tone: "success" }
+      : undefined;
+  return {
+    label: model.id,
+    value: [test && !test.failed ? test.seconds : "", model.contextWindow ? size(model.contextWindow) : ""].filter(Boolean).join(" · "),
+    ...(badge ? { badge } : {}),
+    // One named in the settings form is taken out there.
+    ...(model.fixed
+      ? {}
+      : { action: model.enabled ? { id: `off:${id}:${model.id}`, label: { en: "Disable", zh: "停用" } } : { id: `on:${id}:${model.id}`, label: { en: "Enable", zh: "启用" } } }),
+  };
 }
 
 const size = (tokens: number) => (tokens >= 1_000_000 ? `${+(tokens / 1_000_000).toFixed(1)}M` : `${Math.round(tokens / 1000)}K`);
@@ -247,7 +266,6 @@ async function fetchInto(ctx: KernelHostContext, entry: Entry, signal: AbortSign
     ...models.filter((m) => m.enabled && !listed.some((l) => l.id === m.id)),
     ...listed.map((l) => ({ ...l, ...models.find((m) => m.id === l.id && m.enabled) })),
   ]);
-  if (!entry.provider) views.set(entry.id, { all: true });
   return { changed: true, message: say(`${listed.length} models fetched: enable the ones you want.`, `获取到 ${listed.length} 个模型，点“启用”选用。`) };
 }
 
@@ -263,10 +281,10 @@ async function testModels(ctx: KernelHostContext, entry: Entry, all: boolean, si
       const started = Date.now();
       try {
         await auxiliaryPrompt(ctx, { prompt: "Reply with OK.", model: ref }, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
-        tested.set(ref, { label: `${((Date.now() - started) / 1000).toFixed(1)} s`, tone: "success" });
+        tested.set(ref, { failed: false, seconds: `${((Date.now() - started) / 1000).toFixed(1)} s` });
       } catch (error) {
         signal.throwIfAborted();
-        tested.set(ref, { label: { en: "Failed", zh: "失败" }, tone: "error" });
+        tested.set(ref, { failed: true, seconds: "" });
         failures.push(`${model.id}: ${(error as Error).message}`);
       }
     }
