@@ -5,7 +5,7 @@ import { historyNote } from "./history.ts";
 import { applyModel, launchPi, sessionFiles, type Applied } from "./launch.ts";
 import { piTools } from "./map.ts";
 import type { PiProcess, PiRecord } from "./rpc.ts";
-import { findModel } from "./settings.ts";
+import { findModel } from "./providers.ts";
 import { TurnView } from "./turn.ts";
 
 interface Active {
@@ -184,7 +184,7 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
       // The host believes pi has a conversation it has no file of.
       const lost = ctx.resume !== undefined && sessionFiles(ctx.host.pluginDataDir, id).length === 0;
       // Read for each turn: what is saved in the settings holds from the next one.
-      const chosen = findModel(ctx.host, model);
+      const chosen = await findModel(ctx.host, model);
       const process = await start();
       const applied = await applyModel(process, chosen.provider, chosen.id, effort, sent);
       turn.applied = applied;

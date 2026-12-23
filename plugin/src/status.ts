@@ -1,9 +1,12 @@
 import { rmSync } from "node:fs";
-import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginActionSpec, type PluginStatusCard, type PluginStatusPanel } from "@baocode/kernel-sdk";
+import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginActionSpec, type PluginStatusPanel } from "@baocode/kernel-sdk";
 import { applyModel, INSTALL_COMMAND, launchPi, sessionFiles } from "./launch.ts";
 import { addUsage } from "./map.ts";
 import { findPi } from "./rpc.ts";
-import { findModel, modelRef, PROTOCOLS, readProvider, readProviders } from "./settings.ts";
+import { addRow, providerCards } from "./page.ts";
+import { findModel, modelRef, readEntries } from "./providers.ts";
+
+export { runAction } from "./page.ts";
 
 async function output(ctx: KernelHostContext, executable: string, args: string[], signal?: AbortSignal) {
   const spawn = resolveSpawnCommand(executable, args, { env: ctx.env });
@@ -22,7 +25,13 @@ async function output(ctx: KernelHostContext, executable: string, args: string[]
   return `${stdout}\n${stderr}`;
 }
 
+let lastHealth: HealthCheckResult | null = null;
+
 export async function checkHealth(ctx: KernelHostContext): Promise<HealthCheckResult> {
+  return (lastHealth = await askHealth(ctx));
+}
+
+async function askHealth(ctx: KernelHostContext): Promise<HealthCheckResult> {
   const executable = findPi(ctx.env, ctx.config.binaryPath);
   if (!executable) return { status: "failed", message: "pi was not found", installCommand: INSTALL_COMMAND };
   try {
@@ -57,8 +66,9 @@ function installAction(installed: string | undefined, newest: string | null): Pl
   return { id: "install", label: { en: `Update to ${newest}`, zh: `更新到 ${newest}` }, style: "primary" };
 }
 
-export async function getStatus(ctx: KernelHostContext): Promise<PluginStatusPanel> {
-  const [health, newest] = await Promise.all([checkHealth(ctx), latestVersion(ctx)]);
+/** `quick` keeps what was last found out of pi itself: for a change on the page. */
+export async function getStatus(ctx: KernelHostContext, quick = false): Promise<PluginStatusPanel> {
+  const [health, newest, entries] = await Promise.all([(quick && lastHealth) || checkHealth(ctx), latestVersion(ctx), readEntries(ctx)]);
   const ready = health.status === "ready";
   return {
     setupStage: ready ? "ready" : "needsInstall",
@@ -73,48 +83,25 @@ export async function getStatus(ctx: KernelHostContext): Promise<PluginStatusPan
           ? [
               { label: { en: "Version", zh: "版本" }, value: health.version ?? "?", ...(newest && newest === health.version ? { badge: { label: { en: "Latest", zh: "已是最新" }, tone: "success" as const } } : {}) },
               { label: { en: "Path", zh: "路径" }, value: health.detail!, monospace: true },
+              addRow(entries.filter((e) => e.provider).length),
             ]
-          : [{ label: { en: "Problem", zh: "问题" }, value: health.message ?? "" }],
+          : [{ label: { en: "Problem", zh: "问题" }, value: health.message ?? "" }, addRow(0)],
         actions: [installAction(ready ? (health.version ?? "?") : undefined, newest)],
       },
-      ...readProviders(ctx).map((entry) => providerCard(entry, ready)),
+      ...providerCards(entries, ready),
     ],
   };
 }
 
-function providerCard({ slot, provider, error }: ReturnType<typeof readProviders>[number], ready: boolean): PluginStatusCard {
-  const card = {
-    id: `provider-${slot}`,
-    title: provider ? provider.name : { en: `Model provider ${slot}`, zh: `模型供应商 ${slot}` },
-  };
-  if (!provider) {
-    return {
-      ...card,
-      badge: { label: { en: "Not set up", zh: "未配置" }, tone: "warning" },
-      banner: { tone: "warning", message: error! },
-    };
-  }
-  return {
-    ...card,
-    badge: { label: { en: "Configured", zh: "已配置" }, tone: "success" },
-    rows: [
-      { label: { en: "Protocol", zh: "协议" }, value: PROTOCOLS[provider.protocol].label },
-      { label: { en: "Address", zh: "地址" }, value: provider.baseUrl, monospace: true },
-      { label: { en: "Models", zh: "模型" }, value: provider.models.map((m) => m.id).join(", "), monospace: true },
-    ],
-    actions: ready ? [{ id: slot === 1 ? "test" : `test-${slot}`, label: { en: "Test connection", zh: "测试连接" } }] : [],
-  };
-}
-
-/** The models of the settings, each with the efforts pi has for it. */
+/** The models that are enabled, each with the efforts pi has for it. */
 export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
-  const all = readProviders(ctx).flatMap(({ slot, provider }) => (provider ? [{ slot, provider }] : []));
+  const all = (await readEntries(ctx)).flatMap(({ id, provider }) => (provider ? [{ entry: id, provider }] : []));
   if (all.length === 0) return { models: [] }; // Not set up yet: the status and a turn say so.
-  const models: KernelOption[] = all.flatMap(({ slot, provider }) =>
+  const models: KernelOption[] = all.flatMap(({ entry, provider }) =>
     provider.models.map(({ id }) => ({
-      id: modelRef(slot, id),
+      id: modelRef(entry, id),
       label: id,
-      ...(all.length > 1 ? { group: { id: String(slot), label: provider.name } } : {}),
+      ...(all.length > 1 ? { group: { id: entry, label: provider.name } } : {}),
     })),
   );
   if (!findPi(ctx.env, ctx.config.binaryPath)) return { models };
@@ -131,10 +118,10 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
   try {
     const effortsByModel: Record<string, KernelOption[]> = {};
     const sent = {};
-    for (const { slot, provider } of all) {
+    for (const { entry, provider } of all) {
       for (const { id } of provider.models) {
         const { levels } = await applyModel(pi, provider, id, undefined, sent);
-        effortsByModel[modelRef(slot, id)] = levels.map((level) => ({ id: level, label: level }));
+        effortsByModel[modelRef(entry, id)] = levels.map((level) => ({ id: level, label: level }));
       }
     }
     return { models, effortsByModel };
@@ -143,23 +130,10 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
   }
 }
 
-async function testConnection(ctx: KernelHostContext, slot: number, signal: AbortSignal): Promise<PluginActionResult> {
-  try {
-    const model = readProvider(ctx, slot).models[0]!.id;
-    await auxiliaryPrompt(ctx, { prompt: "Reply with OK.", model: modelRef(slot, model) }, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
-    return { ok: true, message: { en: `${model} answered.`, zh: `${model} 已正常回复。` }, refreshModels: true };
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-export async function runAction(ctx: KernelHostContext, actionId: string, signal: AbortSignal): Promise<PluginActionResult> {
-  const test = /^test(?:-(\d+))?$/.exec(actionId);
-  if (test) return testConnection(ctx, Number(test[1] ?? 1), signal);
-  if (actionId !== "install") return { ok: false, message: `Unknown action ${actionId}` };
+export async function installPi(ctx: KernelHostContext, signal: AbortSignal): Promise<PluginActionResult> {
   const npm = findExecutable("npm", { env: ctx.env });
   if (!npm) return { ok: false, message: { en: "npm was not found: install Node.js first.", zh: "未找到 npm：请先安装 Node.js。" } };
-  ctx.reportActionProgress(actionId, null);
+  ctx.reportActionProgress("install", null);
   try {
     await output(ctx, npm, INSTALL_COMMAND.split(" ").slice(1), signal);
   } catch (error) {
@@ -182,7 +156,7 @@ export async function auxiliaryPrompt(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  const chosen = findModel(ctx, params.model);
+  const chosen = await findModel(ctx, params.model);
   const pi = await launchPi({
     pluginDataDir: ctx.pluginDataDir,
     env: ctx.env,

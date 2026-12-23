@@ -1,71 +1,178 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { PluginStatusPanel } from "@baocode/kernel-sdk";
 import pkg from "../plugin/package.json";
-import { findModel, readProviders, SLOTS } from "../plugin/src/settings.ts";
+import { findModel, readEntries } from "../plugin/src/providers.ts";
 import { getModels, getStatus, runAction } from "../plugin/src/status.ts";
+import { fetchModels, guessProtocol, proxyFor } from "../plugin/src/upstream.ts";
+import { readConnection } from "../plugin/src/settings.ts";
 import { fakeModel, sandbox, session } from "./harness.ts";
 
-let one: ReturnType<typeof fakeModel>;
-let two: ReturnType<typeof fakeModel>;
+let model: ReturnType<typeof fakeModel>;
+let gateway: ReturnType<typeof Bun.serve>;
+let asked: { path: string; headers: Headers }[];
+let list: unknown;
 let box: ReturnType<typeof sandbox>;
-beforeAll(() => {
-  one = fakeModel();
-  two = fakeModel();
-});
-afterAll(() => {
-  one.stop();
-  two.stop();
-});
+let answers: (string | null)[];
+let secrets: Map<string, string>;
+let panel: PluginStatusPanel;
+
 beforeEach(() => {
+  model = fakeModel();
+  asked = [];
+  list = { data: [{ id: "vendor/x:free", context_length: 1_000_000 }, { id: "b" }, ...Array.from({ length: 10 }, (_, i) => ({ id: `m${i}` }))] };
+  // Lists its models, and hands the rest to the fake model.
+  gateway = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (request.method === "GET") {
+        asked.push({ path: pathname, headers: request.headers });
+        return list ? Response.json(list) : new Response(`bad key ${request.headers.get("authorization")}`, { status: 401 });
+      }
+      return fetch(model.url + pathname.replace(/^\/v1/, ""), { method: "POST", headers: request.headers, body: await request.text() });
+    },
+  });
   box = sandbox();
-  one.requests.length = two.requests.length = two.steps.length = 0;
-  box.host.config = { baseUrl: one.url, models: "same, a", baseUrl2: two.url, models2: "same, b", name2: "Second" };
-  box.host.secrets = { apiKey: "k1", apiKey2: "k2" };
+  answers = [];
+  secrets = new Map();
+  Object.assign(box.host, {
+    promptInput: async () => answers.shift() ?? null,
+    getSecret: async (key: string) => secrets.get(key) ?? null,
+    setSecret: async (key: string, value: string) => void secrets.set(key, value),
+    deleteSecret: async (key: string) => void secrets.delete(key),
+    reportStatusUpdated: (next: PluginStatusPanel) => (panel = next),
+    reportModelsUpdated: () => {},
+  });
 });
-afterEach(() => box.remove());
-
-test("the settings have the fields of every provider, each key a secret", () => {
-  const fields = pkg.baocode.configSchema as Record<string, any>;
-  for (let slot = 1; slot <= SLOTS; slot++) {
-    const n = slot === 1 ? "" : slot;
-    for (const name of ["name", "protocol", "baseUrl", "apiKey", "models", "bearer"]) expect(fields[name + n]?.group.zh).toBe(`供应商 ${slot}`);
-    expect(fields["apiKey" + n].secret).toBe(true);
-  }
+afterEach(() => {
+  gateway.stop(true);
+  model.stop();
+  box.remove();
 });
 
-test("lists the models by provider, and one conversation goes from one to the other", async () => {
-  const { models, effortsByModel } = await getModels(box.host);
-  expect(models.map((m) => [m.id, m.label, m.group?.label])).toEqual([
-    ["same", "same", new URL(one.url).host], ["a", "a", new URL(one.url).host],
-    ["2:same", "same", "Second"], ["2:b", "b", "Second"],
-  ]);
-  expect(Object.keys(effortsByModel!)).toEqual(["same", "a", "2:same", "2:b"]);
-  const s = session(box, { model: "same" });
-  await s.send("FIRST");
-  await s.kernel.select!("model", "2:same");
-  const turn = await s.send("next");
+const base = () => `http://127.0.0.1:${gateway.port}`;
+const run = (id: string) => runAction(box.host, id, new AbortController().signal);
+const card = () => panel.cards.at(-1)!;
+const rows = () => card().rows!.map((r) => [r.label, r.value, r.action?.id.split(":")[0]]);
+const buttons = () => card().actions!.map((a) => a.id.split(":")[0]);
+
+async function add(key = "k-added") {
+  answers = [base(), key];
+  const result = await run("add");
+  return { result, id: (await readEntries(box.host)).at(-1)!.id };
+}
+
+test("a provider added on the page: fetched, enabled, used, taken away", async () => {
+  const { result, id } = await add();
+  expect(result).toMatchObject({ ok: true, message: expect.stringContaining("12 models") });
+  expect(asked[0]).toMatchObject({ path: "/v1/models" });
+  expect(asked[0]!.headers.get("authorization")).toBe("Bearer k-added");
+  expect(card().badge?.tone).toBe("warning");
+  expect(rows().slice(4, 6)).toEqual([["vendor/x:free", "1M", "on"], ["b", "", "on"]]);
+
+  await run(`on:${id}:vendor/x:free`);
+  await run(`on:${id}:b`);
+  expect(card().badge?.tone).toBe("success");
+  await run(`all:${id}`);
+  expect(rows().slice(4)).toEqual([["vendor/x:free", "1M", "off"], ["b", "", "off"]]);
+  expect(buttons()).toEqual(["test", "testall", "search", "all", "manual", "fetch", "delete"]);
+  expect((await getModels(box.host)).models.map((m) => [m.id, m.label])).toEqual([[`${id}:vendor/x:free`, "vendor/x:free"], [`${id}:b`, "b"]]);
+
+  const s = session(box, { model: `${id}:vendor/x:free` });
+  expect((await s.send("hi")).text).toBe("ok");
   await s.kernel.dispose!();
-  expect(turn.text).toBe("ok");
-  expect(one.requests.map((r) => r.auth)).toEqual(["Bearer k1"]);
-  expect(two.requests.map((r) => [r.auth, r.body.model])).toEqual([["Bearer k2", "same"]]);
-  expect(JSON.stringify(two.requests[0]!.body.messages)).toContain("FIRST");
+  expect(model.requests[0]).toMatchObject({ auth: "Bearer k-added", body: { model: "vendor/x:free" } });
+
+  // Where the key is not.
+  expect(readFileSync(join(box.data, "providers.json"), "utf8")).not.toContain("k-added");
+  expect(JSON.stringify(await getStatus(box.host))).not.toContain("k-added");
+
+  await run(`delete:${id}`);
+  expect(secrets.size).toBe(0);
+  await expect(findModel(box.host, `${id}:b`)).rejects.toThrow();
 });
 
-test("one that is not finished says so and leaves the others alone", async () => {
-  delete box.host.secrets.apiKey2;
-  expect(readProviders(box.host).map((p) => [p.slot, !!p.provider])).toEqual([[1, true], [2, false]]);
-  expect(() => findModel(box.host, "2:b")).toThrow("API key");
-  expect(findModel(box.host, "a").id).toBe("a");
-  // Only the second filled in: it is the default, and the first is not asked for.
-  box.host.config = { baseUrl2: two.url, models2: "b" };
-  box.host.secrets = { apiKey2: "k2" };
-  expect(readProviders(box.host).map((p) => p.slot)).toEqual([2]);
-  expect(findModel(box.host, undefined)).toMatchObject({ id: "b", provider: { key: "k2" } });
+test("models by hand, searched, tested, and kept when fetched again", async () => {
+  const { id } = await add();
+  answers = ["mine=200000, b"];
+  await run(`manual:${id}`);
+  answers = ["MIN"];
+  await run(`search:${id}`);
+  expect(rows().slice(4)).toEqual([["mine", "200K", "off"]]);
+  await run(`search:${id}`);
+  await run(`fetch:${id}`);
+  expect((await readEntries(box.host)).at(-1)!.provider!.models).toEqual([{ id: "mine", contextWindow: 200_000 }, { id: "b" }]);
+
+  expect(await run(`testall:${id}`)).toMatchObject({ ok: true });
+  expect(model.requests.map((r) => r.body.model).sort()).toEqual(["b", "mine"]);
+  model.steps.push({ status: 400 });
+  expect(await run(`test:${id}`)).toMatchObject({ ok: false, message: expect.stringContaining("mine: ") });
+  const tones = (await getStatus(box.host)).cards.at(-1)!.rows!.filter((r) => ["b", "mine"].includes(String(r.label))).map((r) => [r.label, r.badge?.tone]);
+  expect(tones).toEqual([["mine", "error"], ["b", "success"]]);
 });
 
-test("tests each provider, and tells when pi is the newest", async () => {
-  const { cards, version, latestVersion } = await getStatus(box.host);
-  expect(cards.map((c) => c.actions?.[0]?.id)).toEqual(["install", "test", "test-2"]);
-  expect(JSON.stringify(cards[0]!.actions)).toContain(latestVersion === null ? "更新" : latestVersion === version ? "重新安装" : `更新到 ${latestVersion}`);
-  expect(await runAction(box.host, "test-2", new AbortController().signal)).toMatchObject({ ok: true });
-  expect([one.requests.length, two.requests.length]).toEqual([0, 1]);
+test("its name, address, protocol and key are changed one by one; a cancelled dialog changes nothing", async () => {
+  const { id } = await add();
+  answers = ["Mine"];
+  await run(`name:${id}`);
+  expect(card().title).toBe("Mine");
+  await run(`protocol:${id}`);
+  await run(`protocol:${id}`);
+  expect((await readEntries(box.host)).at(-1)).toMatchObject({ protocol: "anthropic", baseUrl: base() });
+  answers = ["k-other"];
+  await run(`key:${id}`);
+  await run(`fetch:${id}`);
+  expect(asked.at(-1)!.headers.get("x-api-key")).toBe("k-other");
+  answers = ["not a url"];
+  expect(await run(`url:${id}`)).toMatchObject({ ok: false });
+  const before = await readEntries(box.host);
+  for (const what of ["name", "url", "key", "manual"]) await run(`${what}:${id}`);
+  expect(await readEntries(box.host)).toEqual(before);
+  answers = [null];
+  await run("add");
+  answers = [base(), null];
+  await run("add");
+  expect((await readEntries(box.host)).length).toBe(1);
+});
+
+test("a refused key is told without showing it, and the provider stays to be put right", async () => {
+  list = null;
+  const { result } = await add("k-secret");
+  expect(result).toMatchObject({ ok: false, message: expect.stringContaining("HTTP 401") });
+  expect(JSON.stringify(result)).not.toContain("k-secret");
+  expect((await readEntries(box.host)).length).toBe(1);
+});
+
+test("the settings form's provider takes its models from upstream too", async () => {
+  const schema = pkg.baocode.configSchema as Record<string, unknown>;
+  expect(Object.keys(schema).filter((k) => /\d$/.test(k))).toEqual([]);
+  box.host.config = { baseUrl: base(), name: "Main", models: "named" };
+  box.host.secrets = { apiKey: "k-main" };
+  expect(await run("fetch:main")).toMatchObject({ ok: true });
+  await run("on:main:b");
+  // In the form is where a model named there is taken out.
+  expect(rows().slice(3)).toEqual([["named", "", undefined], ["b", "", "off"]]);
+  expect(buttons()).not.toContain("delete");
+  const { id } = await add();
+  await run(`on:${id}:b`);
+  expect((await getModels(box.host)).models.map((m) => [m.id, m.group?.label])).toEqual([["named", "Main"], ["b", "Main"], [`${id}:b`, `127.0.0.1:${gateway.port}`]]);
+  expect((await findModel(box.host, "b")).provider.key).toBe("k-main");
+  expect((await findModel(box.host, `${id}:b`)).provider.key).toBe("k-added");
+});
+
+test("each protocol's list of models", async () => {
+  const ask = (protocol: string) => fetchModels(readConnection({ protocol, baseUrl: base(), key: "k" }, "en"), {}, new AbortController().signal);
+  list = { data: [{ id: "claude", max_input_tokens: 5 }] };
+  expect(await ask("anthropic")).toEqual([{ id: "claude", contextWindow: 5 }]);
+  expect(asked.at(-1)!.path).toBe("/v1/models");
+  list = { models: [{ name: "models/g", inputTokenLimit: 9, supportedGenerationMethods: ["generateContent"] }, { name: "models/e", supportedGenerationMethods: ["embedContent"] }] };
+  expect(await ask("gemini")).toEqual([{ id: "g", contextWindow: 9 }]);
+  expect(asked.at(-1)!.path).toBe("/v1beta/models");
+  expect(["https://api.anthropic.com", "https://generativelanguage.googleapis.com", "https://x.example/v1"].map(guessProtocol)).toEqual(["anthropic", "gemini", "openaiChat"]);
+  const env = { HTTPS_PROXY: "http://p:1", HTTP_PROXY: "http://p:2", NO_PROXY: ".corp.example" };
+  expect(["https://a.example", "http://127.0.0.1:8798", "https://x.corp.example"].map((url) => proxyFor(new URL(url), env))).toEqual(["http://p:1", undefined, undefined]);
+  expect(existsSync(join(box.data, "providers.json"))).toBe(false);
 });
