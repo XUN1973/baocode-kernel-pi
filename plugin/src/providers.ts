@@ -76,8 +76,8 @@ export async function readEntries(ctx: KernelHostContext): Promise<Entry[]> {
   const store = readStore(ctx);
   const named = readModels(typeof config.models === "string" ? config.models : "").map((m) => ({ ...m, enabled: true, fixed: true }));
   const main = entry(ctx, MAIN, { ...config, key: secrets.apiKey }, [
-    ...named,
-    ...store.main.filter((m) => !named.some((n) => n.id === m.id)),
+    ...named.filter((n) => !store.main.some((m) => m.id === n.id)),
+    ...store.main.map((m) => ({ ...m, ...named.find((n) => n.id === m.id) })),
   ]);
   const added = await Promise.all(
     store.providers.map(async (p) => entry(ctx, p.id, { ...p, key: (await ctx.getSecret(secretKey(p.id))) ?? "" }, p.models)),

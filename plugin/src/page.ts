@@ -3,15 +3,11 @@ import { type Entry, MAIN, modelRef, readEntries, readStore, secretKey, type Sto
 import { PROTOCOLS, type Protocol, readBaseUrl, readModels, sayIn } from "./settings.ts";
 import { auxiliaryPrompt, getModels, getStatus, installPi } from "./status.ts";
 import { fetchModels, guessProtocol } from "./upstream.ts";
+import { type ModelRow, showModels } from "./window.ts";
 
-/** Which lists of models are unfolded or searched, until BaoCode is closed. */
-const views = new Map<string, { all?: boolean; query?: string }>();
 /** What the last test of a model came to, by its ref. */
 const tested = new Map<string, { failed: boolean; seconds: string }>();
 
-/** Models a folded list shows, and the most an unfolded one does. */
-const FOLDED_ROWS = 5;
-const MAX_ROWS = 100;
 const protocols = Object.keys(PROTOCOLS) as Protocol[];
 const nextProtocol = (protocol: Protocol) => protocols[(protocols.indexOf(protocol) + 1) % protocols.length]!;
 
@@ -26,6 +22,8 @@ export const providerCards = (entries: Entry[], ready: boolean) => entries.map((
 function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
   const { id, connection } = entry;
   const main = id === MAIN;
+  const total = entry.catalogue.length;
+  const enabled = entry.catalogue.filter((m) => m.enabled).length;
   const edit = (what: string): Partial<PluginStatusRow> =>
     main ? {} : { action: { id: `${what}:${id}`, label: { en: "Edit", zh: "修改" } } };
   const rows: PluginStatusRow[] = [
@@ -37,7 +35,11 @@ function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
     },
     { label: "Base URL", value: entry.baseUrl || PROTOCOLS[entry.protocol]?.official || "", monospace: true, ...edit("url") },
     { label: "API Key", value: entry.hasKey ? "••••••••" : { en: "Not set", zh: "未填写" }, ...edit("key") },
-    ...modelRows(entry),
+    {
+      label: { en: "Models", zh: "模型列表" },
+      value: total === 0 ? { en: "None yet", zh: "还没有模型" } : { en: `${enabled} of ${total} enabled`, zh: `已启用 ${enabled} 个，共 ${total} 个` },
+      ...(total === 0 ? {} : { action: { id: `models:${id}`, label: { en: "Manage", zh: "管理" }, busyLabel: { en: "Open", zh: "已打开" } } }),
+    },
   ];
   const actions: PluginActionSpec[] = [];
   if (connection) {
@@ -70,56 +72,19 @@ function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
   };
 }
 
-/** The list of models: its count and search stay above it, so that they do not move when it unfolds. */
-function modelRows({ id, catalogue }: Entry): PluginStatusRow[] {
-  const total = catalogue.length;
-  if (total === 0) return [];
-  const { all, query } = views.get(id) ?? {};
-  const enabled = catalogue.filter((m) => m.enabled);
-  const folds = total > FOLDED_ROWS;
-  const found = query
-    ? catalogue.filter((m) => m.id.toLowerCase().includes(query.toLowerCase()))
-    : all
-      ? catalogue // As upstream has them: a row stays where it is when clicked.
-      : [...enabled, ...catalogue.filter((m) => !m.enabled)];
-  const shown = found.slice(0, query || all ? MAX_ROWS : FOLDED_ROWS);
-  const fold = { id: `all:${id}`, label: all ? { en: "Collapse", zh: "收起" } : { en: "Show all", zh: "展开全部" } };
-  const rows: PluginStatusRow[] = [
-    {
-      label: { en: "Models", zh: "模型列表" },
-      value: { en: `${enabled.length} of ${total} enabled`, zh: `已启用 ${enabled.length} 个，共 ${total} 个` },
-      ...(folds ? { action: { ...fold, disabled: Boolean(query) } } : {}),
-    },
-  ];
-  if (folds) {
-    rows.push({
-      label: { en: "Search", zh: "搜索" },
-      value: query ? { en: `"${query}": ${found.length} found`, zh: `“${query}”：找到 ${found.length} 个` } : { en: "By model ID", zh: "按模型 ID 查找" },
-      action: { id: `search:${id}`, label: query ? { en: "Clear", zh: "清除" } : { en: "Search", zh: "搜索" } },
-    });
-  }
-  rows.push(...shown.map((model) => modelRow(id, model)));
-  const more = found.length - shown.length;
-  if (more > 0 && (query || all)) rows.push({ label: "…", value: { en: `${more} more: search for them`, zh: `还有 ${more} 个，请用搜索查找` } });
-  if (folds && all && !query) rows.push({ label: { en: "End of list", zh: "列表末尾" }, value: { en: `${shown.length} shown`, zh: `已显示 ${shown.length} 个` }, action: fold });
-  return rows;
-}
-
-function modelRow(id: string, model: Entry["catalogue"][number]): PluginStatusRow {
+function windowRow(id: string, model: Entry["catalogue"][number], locale: string): ModelRow {
+  const say = sayIn(locale);
   const test = tested.get(modelRef(id, model.id));
-  const badge: PluginStatusRow["badge"] = test?.failed
-    ? { label: { en: "Failed", zh: "测试失败" }, tone: "error" }
-    : model.enabled
-      ? { label: { en: "Enabled", zh: "已启用" }, tone: "success" }
-      : undefined;
   return {
-    label: model.id,
-    value: [test && !test.failed ? test.seconds : "", model.contextWindow ? size(model.contextWindow) : ""].filter(Boolean).join(" · "),
-    ...(badge ? { badge } : {}),
-    // One named in the settings form is taken out there.
-    ...(model.fixed
-      ? {}
-      : { action: model.enabled ? { id: `off:${id}:${model.id}`, label: { en: "Disable", zh: "停用" } } : { id: `on:${id}:${model.id}`, label: { en: "Enable", zh: "启用" } } }),
+    id: model.id,
+    enabled: model.enabled ?? false,
+    detail: [
+      model.fixed ? say("named in Configuration", "在配置里填写") : "",
+      test ? (test.failed ? say("test failed", "测试失败") : test.seconds) : "",
+      model.contextWindow ? size(model.contextWindow) : "",
+    ].filter(Boolean).join(" · "),
+    ...(test?.failed ? { failed: true } : {}),
+    ...(model.fixed ? { fixed: true } : {}),
   };
 }
 
@@ -127,10 +92,10 @@ const size = (tokens: number) => (tokens >= 1_000_000 ? `${+(tokens / 1_000_000)
 
 export async function runAction(ctx: KernelHostContext, actionId: string, signal: AbortSignal): Promise<PluginActionResult> {
   if (actionId === "install") return installPi(ctx, signal);
-  const [, what, id = MAIN, model = ""] = /^([^:]+)(?::([^:]+))?(?::([\s\S]+))?$/.exec(actionId) ?? [];
+  const [what, id = MAIN] = actionId.split(":");
   const say = sayIn(ctx.locale);
   try {
-    const result = await act(ctx, what!, id, model, signal);
+    const result = await act(ctx, what!, id, signal);
     if (result.changed) publishModels(ctx);
     const outcome = { ok: result.ok ?? true, ...(result.message ? { message: result.message } : {}) };
     if (what === "test" || what === "testall") return { ...outcome, refreshStatus: true };
@@ -149,28 +114,17 @@ interface Outcome {
   changed?: boolean;
 }
 
-async function act(ctx: KernelHostContext, what: string, id: string, model: string, signal: AbortSignal): Promise<Outcome> {
+async function act(ctx: KernelHostContext, what: string, id: string, signal: AbortSignal): Promise<Outcome> {
   const say = sayIn(ctx.locale);
   if (what === "add") return addProvider(ctx, signal);
   const entry = (await readEntries(ctx)).find((e) => e.id === id);
   if (!entry) throw new Error(say("This provider is gone.", "这个供应商已不存在。"));
-  const view = views.get(id) ?? {};
   const store = readStore(ctx);
   const stored = store.providers.find((p) => p.id === id);
   switch (what) {
-    case "on":
-    case "off":
-      tested.delete(modelRef(id, model));
-      updateModels(ctx, id, (models) => models.map((m) => (m.id === model ? { ...m, enabled: what === "on" } : m)));
-      return { changed: true };
-    case "all":
-      views.set(id, { all: !view.all });
+    case "models":
+      await manageModels(ctx, entry, signal);
       return {};
-    case "search": {
-      const query = view.query ? "" : await ctx.promptInput({ title: { en: "Search models", zh: "搜索模型" }, placeholder: "deepseek", confirmLabel: { en: "Search", zh: "搜索" } });
-      views.set(id, { ...view, query: query?.trim() });
-      return {};
-    }
     case "manual": {
       const text = await ctx.promptInput({
         title: { en: "Add models", zh: "手动添加模型" },
@@ -257,16 +211,36 @@ async function addProvider(ctx: KernelHostContext, signal: AbortSignal): Promise
   }
 }
 
+/** Until the window is closed: BaoCode ends a plugin that has nothing to do. */
+async function manageModels(ctx: KernelHostContext, { id, name }: Entry, signal: AbortSignal): Promise<void> {
+  ctx.reportActionProgress(`models:${id}`, null, { en: "Choose models in the window; close it when done.", zh: "请在弹出的窗口里选择模型，完成后关闭窗口。" });
+  const rows = async () => ((await readEntries(ctx)).find((e) => e.id === id)?.catalogue ?? []).map((m) => windowRow(id, m, ctx.locale));
+  await showModels(
+    ctx,
+    {
+      title: name,
+      rows,
+      async toggle(model, enabled) {
+        if (enabled) tested.delete(modelRef(id, model));
+        updateModels(ctx, id, (models) => models.map((m) => (m.id === model ? { ...m, enabled } : m)));
+        publishModels(ctx);
+        ctx.reportStatusUpdated(await getStatus(ctx, true));
+      },
+    },
+    signal,
+  );
+}
+
 async function fetchInto(ctx: KernelHostContext, entry: Entry, signal: AbortSignal): Promise<Outcome> {
   const say = sayIn(ctx.locale);
   const listed = await fetchModels(entry.connection!, ctx.env, signal);
   if (listed.length === 0) throw new Error(say("The provider lists no models.", "上游没有返回任何模型。"));
   updateModels(ctx, entry.id, (models) => [
+    ...listed.map((l) => ({ ...l, ...models.find((m) => m.id === l.id && m.enabled) })),
     // One that is in use stays, listed or not.
     ...models.filter((m) => m.enabled && !listed.some((l) => l.id === m.id)),
-    ...listed.map((l) => ({ ...l, ...models.find((m) => m.id === l.id && m.enabled) })),
   ]);
-  return { changed: true, message: say(`${listed.length} models fetched: enable the ones you want.`, `获取到 ${listed.length} 个模型，点“启用”选用。`) };
+  return { changed: true, message: say(`${listed.length} models fetched: click Manage to enable the ones you want.`, `获取到 ${listed.length} 个模型，点“管理”选用。`) };
 }
 
 async function testModels(ctx: KernelHostContext, entry: Entry, all: boolean, signal: AbortSignal): Promise<Outcome> {
