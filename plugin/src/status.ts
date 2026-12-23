@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginStatusCard, type PluginStatusPanel } from "@baocode/kernel-sdk";
+import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginActionSpec, type PluginStatusCard, type PluginStatusPanel } from "@baocode/kernel-sdk";
 import { applyModel, INSTALL_COMMAND, launchPi, sessionFiles } from "./launch.ts";
 import { addUsage } from "./map.ts";
 import { findPi } from "./rpc.ts";
@@ -33,12 +33,37 @@ export async function checkHealth(ctx: KernelHostContext): Promise<HealthCheckRe
   }
 }
 
+let latest: { version: string; at: number } | null = null;
+
+/** pi's newest version, asked of npm at most every ten minutes; null when it cannot be told. */
+async function latestVersion(ctx: KernelHostContext): Promise<string | null> {
+  if (latest && Date.now() - latest.at < 600_000) return latest.version;
+  const npm = findExecutable("npm", { env: ctx.env });
+  if (!npm) return null;
+  try {
+    const text = await output(ctx, npm, ["view", "@earendil-works/pi-coding-agent", "version"], AbortSignal.timeout(6000));
+    const version = /\d+\.\d+\.\d+\S*/.exec(text)?.[0];
+    if (version) latest = { version, at: Date.now() };
+    return version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function installAction(installed: string | undefined, newest: string | null): PluginActionSpec {
+  if (!installed) return { id: "install", label: { en: "Install", zh: "安装" }, style: "primary" };
+  if (newest === installed) return { id: "install", label: { en: "Reinstall", zh: "重新安装" } };
+  if (!newest) return { id: "install", label: { en: "Update", zh: "更新" } };
+  return { id: "install", label: { en: `Update to ${newest}`, zh: `更新到 ${newest}` }, style: "primary" };
+}
+
 export async function getStatus(ctx: KernelHostContext): Promise<PluginStatusPanel> {
-  const health = await checkHealth(ctx);
+  const [health, newest] = await Promise.all([checkHealth(ctx), latestVersion(ctx)]);
   const ready = health.status === "ready";
   return {
     setupStage: ready ? "ready" : "needsInstall",
     version: health.version ?? null,
+    latestVersion: newest,
     cards: [
       {
         id: "pi",
@@ -46,11 +71,11 @@ export async function getStatus(ctx: KernelHostContext): Promise<PluginStatusPan
         badge: ready ? { label: { en: "Installed", zh: "已安装" }, tone: "success" } : { label: { en: "Not found", zh: "未找到" }, tone: "warning" },
         rows: ready
           ? [
-              { label: { en: "Version", zh: "版本" }, value: health.version ?? "?" },
+              { label: { en: "Version", zh: "版本" }, value: health.version ?? "?", ...(newest && newest === health.version ? { badge: { label: { en: "Latest", zh: "已是最新" }, tone: "success" as const } } : {}) },
               { label: { en: "Path", zh: "路径" }, value: health.detail!, monospace: true },
             ]
           : [{ label: { en: "Problem", zh: "问题" }, value: health.message ?? "" }],
-        actions: [{ id: "install", label: ready ? { en: "Update", zh: "更新" } : { en: "Install", zh: "安装" }, style: "primary" }],
+        actions: [installAction(ready ? (health.version ?? "?") : undefined, newest)],
       },
       providerCard(ctx, ready),
     ],
