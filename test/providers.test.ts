@@ -56,7 +56,7 @@ afterEach(() => {
 
 const base = () => `http://127.0.0.1:${gateway.port}`;
 const run = (id: string) => runAction(box.host, id, new AbortController().signal);
-const card = () => panel.cards.at(-1)!;
+const card = () => panel.cards.findLast((c) => c.id.startsWith("provider-"))!;
 const zh = (text: any) => (typeof text === "string" ? text : text.zh);
 const rows = () => card().rows!.map((r) => [zh(r.label), zh(r.value), r.action?.id.split(":")[0]]);
 const buttons = () => card().actions!.map((a) => a.id.split(":")[0]);
@@ -226,4 +226,25 @@ test("the window is this machine's own, and closes when the action is cancelled"
   expect(await w.read()).toContain("event: close");
   await w.action.catch(() => {});
   await expect(fetch(w.url)).rejects.toThrow();
+});
+
+test("the enabled models are listed below the buttons of their provider", async () => {
+  const { id } = await add();
+  const listed = () => panel.cards.find((c) => c.id === `enabled-${id}`)?.rows!.map((r) => [r.label, r.value, r.badge?.tone, r.action?.id]);
+  expect(listed()).toBeUndefined();
+  const w = await openWindow(id);
+  await w.toggle("b", true);
+  await w.toggle("vendor/x:free", true);
+  await w.close();
+  expect(panel.cards.map((c) => c.id).slice(-2)).toEqual([`provider-${id}`, `enabled-${id}`]);
+  // As upstream has them.
+  expect(listed()).toEqual([["vendor/x:free", "1M", undefined, `off:${id}:vendor/x:free`], ["b", "", undefined, `off:${id}:b`]]);
+  model.steps.push({ status: 400 });
+  await run(`test:${id}`);
+  panel = await getStatus(box.host);
+  expect(listed()![0]!.slice(1, 3)).toEqual(["1M", "error"]);
+  await run(`off:${id}:vendor/x:free`);
+  expect(listed()!.map((r) => r[0])).toEqual(["b"]);
+  await run(`off:${id}:b`);
+  expect(listed()).toBeUndefined();
 });

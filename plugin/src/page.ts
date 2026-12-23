@@ -17,7 +17,7 @@ export const addRow = (count: number): PluginStatusRow => ({
   action: { id: "add", label: { en: "Add provider", zh: "添加供应商" }, icon: "add", style: "primary" },
 });
 
-export const providerCards = (entries: Entry[], ready: boolean) => entries.map((entry) => providerCard(entry, ready));
+export const providerCards = (entries: Entry[], ready: boolean) => entries.flatMap((entry) => [providerCard(entry, ready), ...enabledCard(entry)]);
 
 function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
   const { id, connection } = entry;
@@ -72,6 +72,31 @@ function providerCard(entry: Entry, ready: boolean): PluginStatusCard {
   };
 }
 
+/**
+ * The enabled models, below the provider's buttons: a card has its buttons last.
+ * Left out while all of them are named in the settings form, which shows them.
+ */
+function enabledCard({ id, catalogue }: Entry): PluginStatusCard[] {
+  const enabled = catalogue.filter((m) => m.enabled);
+  if (enabled.every((m) => m.fixed)) return [];
+  return [
+    {
+      id: `enabled-${id}`,
+      title: { en: "Enabled models", zh: "已启用的模型" },
+      rows: enabled.map((model): PluginStatusRow => {
+        const test = tested.get(modelRef(id, model.id));
+        return {
+          label: model.id,
+          value: [test?.seconds, model.contextWindow ? size(model.contextWindow) : ""].filter(Boolean).join(" · "),
+          ...(test?.failed ? { badge: { label: { en: "Test failed", zh: "测试失败" }, tone: "error" as const } } : {}),
+          // One named in the settings form is taken out there.
+          ...(model.fixed ? {} : { action: { id: `off:${id}:${model.id}`, label: { en: "Disable", zh: "停用" } } }),
+        };
+      }),
+    },
+  ];
+}
+
 function windowRow(id: string, model: Entry["catalogue"][number], locale: string): ModelRow {
   const say = sayIn(locale);
   const test = tested.get(modelRef(id, model.id));
@@ -92,10 +117,11 @@ const size = (tokens: number) => (tokens >= 1_000_000 ? `${+(tokens / 1_000_000)
 
 export async function runAction(ctx: KernelHostContext, actionId: string, signal: AbortSignal): Promise<PluginActionResult> {
   if (actionId === "install") return installPi(ctx, signal);
-  const [what, id = MAIN] = actionId.split(":");
+  const [what, id = MAIN, ...rest] = actionId.split(":");
+  const model = rest.join(":"); // Its ID may have colons.
   const say = sayIn(ctx.locale);
   try {
-    const result = await act(ctx, what!, id, signal);
+    const result = await act(ctx, what!, id, model, signal);
     if (result.changed) publishModels(ctx);
     const outcome = { ok: result.ok ?? true, ...(result.message ? { message: result.message } : {}) };
     if (what === "test" || what === "testall") return { ...outcome, refreshStatus: true };
@@ -114,7 +140,7 @@ interface Outcome {
   changed?: boolean;
 }
 
-async function act(ctx: KernelHostContext, what: string, id: string, signal: AbortSignal): Promise<Outcome> {
+async function act(ctx: KernelHostContext, what: string, id: string, model: string, signal: AbortSignal): Promise<Outcome> {
   const say = sayIn(ctx.locale);
   if (what === "add") return addProvider(ctx, signal);
   const entry = (await readEntries(ctx)).find((e) => e.id === id);
@@ -122,6 +148,9 @@ async function act(ctx: KernelHostContext, what: string, id: string, signal: Abo
   const store = readStore(ctx);
   const stored = store.providers.find((p) => p.id === id);
   switch (what) {
+    case "off":
+      updateModels(ctx, id, (models) => models.map((m) => (m.id === model ? { ...m, enabled: false } : m)));
+      return { changed: true };
     case "models":
       await manageModels(ctx, entry, signal);
       return {};
