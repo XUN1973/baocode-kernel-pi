@@ -3,7 +3,7 @@ import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type H
 import { applyModel, INSTALL_COMMAND, launchPi, sessionFiles } from "./launch.ts";
 import { addUsage } from "./map.ts";
 import { findPi } from "./rpc.ts";
-import { PROTOCOLS, readProvider, type Provider } from "./settings.ts";
+import { findModel, modelRef, PROTOCOLS, readProvider, readProviders } from "./settings.ts";
 
 async function output(ctx: KernelHostContext, executable: string, args: string[], signal?: AbortSignal) {
   const spawn = resolveSpawnCommand(executable, args, { env: ctx.env });
@@ -77,21 +77,21 @@ export async function getStatus(ctx: KernelHostContext): Promise<PluginStatusPan
           : [{ label: { en: "Problem", zh: "问题" }, value: health.message ?? "" }],
         actions: [installAction(ready ? (health.version ?? "?") : undefined, newest)],
       },
-      providerCard(ctx, ready),
+      ...readProviders(ctx).map((entry) => providerCard(entry, ready)),
     ],
   };
 }
 
-function providerCard(ctx: KernelHostContext, ready: boolean): PluginStatusCard {
-  const card = { id: "provider", title: { en: "Model provider", zh: "模型供应商" } };
-  let provider: Provider;
-  try {
-    provider = readProvider(ctx);
-  } catch (error) {
+function providerCard({ slot, provider, error }: ReturnType<typeof readProviders>[number], ready: boolean): PluginStatusCard {
+  const card = {
+    id: `provider-${slot}`,
+    title: provider ? provider.name : { en: `Model provider ${slot}`, zh: `模型供应商 ${slot}` },
+  };
+  if (!provider) {
     return {
       ...card,
       badge: { label: { en: "Not set up", zh: "未配置" }, tone: "warning" },
-      banner: { tone: "warning", message: (error as Error).message },
+      banner: { tone: "warning", message: error! },
     };
   }
   return {
@@ -102,19 +102,21 @@ function providerCard(ctx: KernelHostContext, ready: boolean): PluginStatusCard 
       { label: { en: "Address", zh: "地址" }, value: provider.baseUrl, monospace: true },
       { label: { en: "Models", zh: "模型" }, value: provider.models.map((m) => m.id).join(", "), monospace: true },
     ],
-    actions: ready ? [{ id: "test", label: { en: "Test connection", zh: "测试连接" } }] : [],
+    actions: ready ? [{ id: slot === 1 ? "test" : `test-${slot}`, label: { en: "Test connection", zh: "测试连接" } }] : [],
   };
 }
 
 /** The models of the settings, each with the efforts pi has for it. */
 export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
-  let provider: Provider;
-  try {
-    provider = readProvider(ctx);
-  } catch {
-    return { models: [] }; // Not set up yet: the status and a turn say so.
-  }
-  const models: KernelOption[] = provider.models.map(({ id }) => ({ id, label: id }));
+  const all = readProviders(ctx).flatMap(({ slot, provider }) => (provider ? [{ slot, provider }] : []));
+  if (all.length === 0) return { models: [] }; // Not set up yet: the status and a turn say so.
+  const models: KernelOption[] = all.flatMap(({ slot, provider }) =>
+    provider.models.map(({ id }) => ({
+      id: modelRef(slot, id),
+      label: id,
+      ...(all.length > 1 ? { group: { id: String(slot), label: provider.name } } : {}),
+    })),
+  );
   if (!findPi(ctx.env, ctx.config.binaryPath)) return { models };
   const pi = await launchPi({
     pluginDataDir: ctx.pluginDataDir,
@@ -129,9 +131,11 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
   try {
     const effortsByModel: Record<string, KernelOption[]> = {};
     const sent = {};
-    for (const { id } of models) {
-      const { levels } = await applyModel(pi, provider, id, undefined, sent);
-      effortsByModel[id] = levels.map((level) => ({ id: level, label: level }));
+    for (const { slot, provider } of all) {
+      for (const { id } of provider.models) {
+        const { levels } = await applyModel(pi, provider, id, undefined, sent);
+        effortsByModel[modelRef(slot, id)] = levels.map((level) => ({ id: level, label: level }));
+      }
     }
     return { models, effortsByModel };
   } finally {
@@ -139,10 +143,10 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
   }
 }
 
-async function testConnection(ctx: KernelHostContext, signal: AbortSignal): Promise<PluginActionResult> {
+async function testConnection(ctx: KernelHostContext, slot: number, signal: AbortSignal): Promise<PluginActionResult> {
   try {
-    const model = readProvider(ctx).models[0]!.id;
-    await auxiliaryPrompt(ctx, { prompt: "Reply with OK.", model }, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
+    const model = readProvider(ctx, slot).models[0]!.id;
+    await auxiliaryPrompt(ctx, { prompt: "Reply with OK.", model: modelRef(slot, model) }, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
     return { ok: true, message: { en: `${model} answered.`, zh: `${model} 已正常回复。` }, refreshModels: true };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
@@ -150,7 +154,8 @@ async function testConnection(ctx: KernelHostContext, signal: AbortSignal): Prom
 }
 
 export async function runAction(ctx: KernelHostContext, actionId: string, signal: AbortSignal): Promise<PluginActionResult> {
-  if (actionId === "test") return testConnection(ctx, signal);
+  const test = /^test(?:-(\d+))?$/.exec(actionId);
+  if (test) return testConnection(ctx, Number(test[1] ?? 1), signal);
   if (actionId !== "install") return { ok: false, message: `Unknown action ${actionId}` };
   const npm = findExecutable("npm", { env: ctx.env });
   if (!npm) return { ok: false, message: { en: "npm was not found: install Node.js first.", zh: "未找到 npm：请先安装 Node.js。" } };
@@ -177,7 +182,7 @@ export async function auxiliaryPrompt(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  const provider = readProvider(ctx);
+  const chosen = findModel(ctx, params.model);
   const pi = await launchPi({
     pluginDataDir: ctx.pluginDataDir,
     env: ctx.env,
@@ -193,7 +198,7 @@ export async function auxiliaryPrompt(
   signal.addEventListener("abort", stop);
   try {
     signal.throwIfAborted();
-    const applied = await applyModel(pi, provider, params.model, params.effort, {});
+    const applied = await applyModel(pi, chosen.provider, chosen.id, params.effort, {});
     let usage = {};
     let failure: string | undefined;
     const settled = new Promise<void>((resolve) => {

@@ -1,6 +1,6 @@
 {
   "name": "baocode-kernel-pi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "BaoCode agent plugin for the pi coding agent (pi --mode rpc)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -21,9 +21,9 @@
     "id": "pi",
     "label": "Pi",
     "description": {
-      "en": "pi coding agent, on a model provider of your own set here",
+      "en": "pi coding agent, on model providers of your own set here",
       "zh": "pi 编程智能体，使用你在插件设置里填写的模型供应商",
-      "vi": "Tác nhân lập trình pi, dùng nhà cung cấp mô hình bạn đặt tại đây"
+      "vi": "Tác nhân lập trình pi, dùng các nhà cung cấp mô hình bạn đặt tại đây"
     },
     "icon": {
       "svg": "./icon.svg"
@@ -55,6 +55,24 @@
       "homepage": "https://pi.dev"
     },
     "configSchema": {
+      "name": {
+        "type": "string",
+        "title": {
+          "en": "Name",
+          "zh": "名称",
+          "vi": "Tên"
+        },
+        "description": {
+          "en": "Shown in the model picker. Leave blank for the address.",
+          "zh": "显示在模型选择器里。留空则显示接口地址的域名。",
+          "vi": "Hiển thị trong bộ chọn mô hình. Để trống để dùng địa chỉ."
+        },
+        "group": {
+          "en": "Provider 1",
+          "zh": "供应商 1",
+          "vi": "Nhà cung cấp 1"
+        }
+      },
       "protocol": {
         "type": "enum",
         "enum": [
@@ -71,9 +89,9 @@
           "gemini": "Google Gemini"
         },
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "Provider 1",
+          "zh": "供应商 1",
+          "vi": "Nhà cung cấp 1"
         },
         "title": {
           "en": "API protocol",
@@ -90,9 +108,9 @@
         "type": "string",
         "placeholder": "https://api.example.com/v1",
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "Provider 1",
+          "zh": "供应商 1",
+          "vi": "Nhà cung cấp 1"
         },
         "title": {
           "en": "API Base URL",
@@ -110,9 +128,9 @@
         "secret": true,
         "placeholder": "sk-...",
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "Provider 1",
+          "zh": "供应商 1",
+          "vi": "Nhà cung cấp 1"
         },
         "title": {
           "en": "API key",
@@ -129,9 +147,9 @@
         "type": "string",
         "placeholder": "claude-opus-5-5, my-model=200000",
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "Provider 1",
+          "zh": "供应商 1",
+          "vi": "Nhà cung cấp 1"
         },
         "title": {
           "en": "Models",
@@ -148,9 +166,513 @@
         "type": "boolean",
         "default": false,
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "Provider 1",
+          "zh": "供应商 1",
+          "vi": "Nhà cung cấp 1"
+        },
+        "title": {
+          "en": "Also send the key as a Bearer token",
+          "zh": "同时以 Bearer 方式发送密钥",
+          "vi": "Gửi khóa cả dưới dạng Bearer"
+        },
+        "description": {
+          "en": "Anthropic protocol only: for gateways that refuse x-api-key alone.",
+          "zh": "仅 Anthropic 协议：用于不接受 x-api-key 的中转站。",
+          "vi": "Chỉ giao thức Anthropic: cho cổng không nhận x-api-key."
+        }
+      },
+      "name2": {
+        "type": "string",
+        "title": {
+          "en": "Name",
+          "zh": "名称",
+          "vi": "Tên"
+        },
+        "description": {
+          "en": "Shown in the model picker. Leave blank for the address.",
+          "zh": "显示在模型选择器里。留空则显示接口地址的域名。",
+          "vi": "Hiển thị trong bộ chọn mô hình. Để trống để dùng địa chỉ."
+        },
+        "group": {
+          "en": "Provider 2",
+          "zh": "供应商 2",
+          "vi": "Nhà cung cấp 2"
+        }
+      },
+      "protocol2": {
+        "type": "enum",
+        "enum": [
+          "openaiChat",
+          "openaiResponses",
+          "anthropic",
+          "gemini"
+        ],
+        "default": "openaiChat",
+        "enumLabels": {
+          "openaiChat": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropic": "Anthropic Messages",
+          "gemini": "Google Gemini"
+        },
+        "group": {
+          "en": "Provider 2",
+          "zh": "供应商 2",
+          "vi": "Nhà cung cấp 2"
+        },
+        "title": {
+          "en": "API protocol",
+          "zh": "接口协议",
+          "vi": "Giao thức API"
+        },
+        "description": {
+          "en": "What the endpoint speaks. Most gateways take OpenAI Chat Completions.",
+          "zh": "服务端使用的接口格式。多数中转站支持 OpenAI Chat Completions。",
+          "vi": "Định dạng API của máy chủ. Hầu hết cổng hỗ trợ OpenAI Chat Completions."
+        }
+      },
+      "baseUrl2": {
+        "type": "string",
+        "placeholder": "https://api.example.com/v1",
+        "group": {
+          "en": "Provider 2",
+          "zh": "供应商 2",
+          "vi": "Nhà cung cấp 2"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "接口地址 (Base URL)",
+          "vi": "URL cơ sở API"
+        },
+        "description": {
+          "en": "With or without /v1. Leave blank for the official address of the protocol.",
+          "zh": "带不带 /v1 都可以。留空则使用该协议的官方地址。",
+          "vi": "Có hoặc không có /v1. Để trống để dùng địa chỉ chính thức."
+        }
+      },
+      "apiKey2": {
+        "type": "string",
+        "secret": true,
+        "placeholder": "sk-...",
+        "group": {
+          "en": "Provider 2",
+          "zh": "供应商 2",
+          "vi": "Nhà cung cấp 2"
+        },
+        "title": {
+          "en": "API key",
+          "zh": "API 密钥",
+          "vi": "Khóa API"
+        },
+        "description": {
+          "en": "Kept in the system's keychain; pi's shell commands do not see it.",
+          "zh": "保存在系统密钥链中，pi 执行的命令看不到它。",
+          "vi": "Lưu trong keychain hệ thống; lệnh shell của pi không thấy khóa này."
+        }
+      },
+      "models2": {
+        "type": "string",
+        "placeholder": "claude-opus-5-5, my-model=200000",
+        "group": {
+          "en": "Provider 2",
+          "zh": "供应商 2",
+          "vi": "Nhà cung cấp 2"
+        },
+        "title": {
+          "en": "Models",
+          "zh": "模型",
+          "vi": "Mô hình"
+        },
+        "description": {
+          "en": "Model IDs, separated by commas; the first is the default. Add =tokens to set a context size: my-model=200000. Known models need none.",
+          "zh": "模型 ID，用逗号分隔，第一个为默认。可用“=数字”指定上下文大小，如 my-model=200000；常见模型会自动识别，不用填。",
+          "vi": "ID mô hình, cách nhau bằng dấu phẩy; mục đầu là mặc định. Thêm =số token để đặt ngữ cảnh: my-model=200000."
+        }
+      },
+      "bearer2": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Provider 2",
+          "zh": "供应商 2",
+          "vi": "Nhà cung cấp 2"
+        },
+        "title": {
+          "en": "Also send the key as a Bearer token",
+          "zh": "同时以 Bearer 方式发送密钥",
+          "vi": "Gửi khóa cả dưới dạng Bearer"
+        },
+        "description": {
+          "en": "Anthropic protocol only: for gateways that refuse x-api-key alone.",
+          "zh": "仅 Anthropic 协议：用于不接受 x-api-key 的中转站。",
+          "vi": "Chỉ giao thức Anthropic: cho cổng không nhận x-api-key."
+        }
+      },
+      "name3": {
+        "type": "string",
+        "title": {
+          "en": "Name",
+          "zh": "名称",
+          "vi": "Tên"
+        },
+        "description": {
+          "en": "Shown in the model picker. Leave blank for the address.",
+          "zh": "显示在模型选择器里。留空则显示接口地址的域名。",
+          "vi": "Hiển thị trong bộ chọn mô hình. Để trống để dùng địa chỉ."
+        },
+        "group": {
+          "en": "Provider 3",
+          "zh": "供应商 3",
+          "vi": "Nhà cung cấp 3"
+        }
+      },
+      "protocol3": {
+        "type": "enum",
+        "enum": [
+          "openaiChat",
+          "openaiResponses",
+          "anthropic",
+          "gemini"
+        ],
+        "default": "openaiChat",
+        "enumLabels": {
+          "openaiChat": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropic": "Anthropic Messages",
+          "gemini": "Google Gemini"
+        },
+        "group": {
+          "en": "Provider 3",
+          "zh": "供应商 3",
+          "vi": "Nhà cung cấp 3"
+        },
+        "title": {
+          "en": "API protocol",
+          "zh": "接口协议",
+          "vi": "Giao thức API"
+        },
+        "description": {
+          "en": "What the endpoint speaks. Most gateways take OpenAI Chat Completions.",
+          "zh": "服务端使用的接口格式。多数中转站支持 OpenAI Chat Completions。",
+          "vi": "Định dạng API của máy chủ. Hầu hết cổng hỗ trợ OpenAI Chat Completions."
+        }
+      },
+      "baseUrl3": {
+        "type": "string",
+        "placeholder": "https://api.example.com/v1",
+        "group": {
+          "en": "Provider 3",
+          "zh": "供应商 3",
+          "vi": "Nhà cung cấp 3"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "接口地址 (Base URL)",
+          "vi": "URL cơ sở API"
+        },
+        "description": {
+          "en": "With or without /v1. Leave blank for the official address of the protocol.",
+          "zh": "带不带 /v1 都可以。留空则使用该协议的官方地址。",
+          "vi": "Có hoặc không có /v1. Để trống để dùng địa chỉ chính thức."
+        }
+      },
+      "apiKey3": {
+        "type": "string",
+        "secret": true,
+        "placeholder": "sk-...",
+        "group": {
+          "en": "Provider 3",
+          "zh": "供应商 3",
+          "vi": "Nhà cung cấp 3"
+        },
+        "title": {
+          "en": "API key",
+          "zh": "API 密钥",
+          "vi": "Khóa API"
+        },
+        "description": {
+          "en": "Kept in the system's keychain; pi's shell commands do not see it.",
+          "zh": "保存在系统密钥链中，pi 执行的命令看不到它。",
+          "vi": "Lưu trong keychain hệ thống; lệnh shell của pi không thấy khóa này."
+        }
+      },
+      "models3": {
+        "type": "string",
+        "placeholder": "claude-opus-5-5, my-model=200000",
+        "group": {
+          "en": "Provider 3",
+          "zh": "供应商 3",
+          "vi": "Nhà cung cấp 3"
+        },
+        "title": {
+          "en": "Models",
+          "zh": "模型",
+          "vi": "Mô hình"
+        },
+        "description": {
+          "en": "Model IDs, separated by commas; the first is the default. Add =tokens to set a context size: my-model=200000. Known models need none.",
+          "zh": "模型 ID，用逗号分隔，第一个为默认。可用“=数字”指定上下文大小，如 my-model=200000；常见模型会自动识别，不用填。",
+          "vi": "ID mô hình, cách nhau bằng dấu phẩy; mục đầu là mặc định. Thêm =số token để đặt ngữ cảnh: my-model=200000."
+        }
+      },
+      "bearer3": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Provider 3",
+          "zh": "供应商 3",
+          "vi": "Nhà cung cấp 3"
+        },
+        "title": {
+          "en": "Also send the key as a Bearer token",
+          "zh": "同时以 Bearer 方式发送密钥",
+          "vi": "Gửi khóa cả dưới dạng Bearer"
+        },
+        "description": {
+          "en": "Anthropic protocol only: for gateways that refuse x-api-key alone.",
+          "zh": "仅 Anthropic 协议：用于不接受 x-api-key 的中转站。",
+          "vi": "Chỉ giao thức Anthropic: cho cổng không nhận x-api-key."
+        }
+      },
+      "name4": {
+        "type": "string",
+        "title": {
+          "en": "Name",
+          "zh": "名称",
+          "vi": "Tên"
+        },
+        "description": {
+          "en": "Shown in the model picker. Leave blank for the address.",
+          "zh": "显示在模型选择器里。留空则显示接口地址的域名。",
+          "vi": "Hiển thị trong bộ chọn mô hình. Để trống để dùng địa chỉ."
+        },
+        "group": {
+          "en": "Provider 4",
+          "zh": "供应商 4",
+          "vi": "Nhà cung cấp 4"
+        }
+      },
+      "protocol4": {
+        "type": "enum",
+        "enum": [
+          "openaiChat",
+          "openaiResponses",
+          "anthropic",
+          "gemini"
+        ],
+        "default": "openaiChat",
+        "enumLabels": {
+          "openaiChat": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropic": "Anthropic Messages",
+          "gemini": "Google Gemini"
+        },
+        "group": {
+          "en": "Provider 4",
+          "zh": "供应商 4",
+          "vi": "Nhà cung cấp 4"
+        },
+        "title": {
+          "en": "API protocol",
+          "zh": "接口协议",
+          "vi": "Giao thức API"
+        },
+        "description": {
+          "en": "What the endpoint speaks. Most gateways take OpenAI Chat Completions.",
+          "zh": "服务端使用的接口格式。多数中转站支持 OpenAI Chat Completions。",
+          "vi": "Định dạng API của máy chủ. Hầu hết cổng hỗ trợ OpenAI Chat Completions."
+        }
+      },
+      "baseUrl4": {
+        "type": "string",
+        "placeholder": "https://api.example.com/v1",
+        "group": {
+          "en": "Provider 4",
+          "zh": "供应商 4",
+          "vi": "Nhà cung cấp 4"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "接口地址 (Base URL)",
+          "vi": "URL cơ sở API"
+        },
+        "description": {
+          "en": "With or without /v1. Leave blank for the official address of the protocol.",
+          "zh": "带不带 /v1 都可以。留空则使用该协议的官方地址。",
+          "vi": "Có hoặc không có /v1. Để trống để dùng địa chỉ chính thức."
+        }
+      },
+      "apiKey4": {
+        "type": "string",
+        "secret": true,
+        "placeholder": "sk-...",
+        "group": {
+          "en": "Provider 4",
+          "zh": "供应商 4",
+          "vi": "Nhà cung cấp 4"
+        },
+        "title": {
+          "en": "API key",
+          "zh": "API 密钥",
+          "vi": "Khóa API"
+        },
+        "description": {
+          "en": "Kept in the system's keychain; pi's shell commands do not see it.",
+          "zh": "保存在系统密钥链中，pi 执行的命令看不到它。",
+          "vi": "Lưu trong keychain hệ thống; lệnh shell của pi không thấy khóa này."
+        }
+      },
+      "models4": {
+        "type": "string",
+        "placeholder": "claude-opus-5-5, my-model=200000",
+        "group": {
+          "en": "Provider 4",
+          "zh": "供应商 4",
+          "vi": "Nhà cung cấp 4"
+        },
+        "title": {
+          "en": "Models",
+          "zh": "模型",
+          "vi": "Mô hình"
+        },
+        "description": {
+          "en": "Model IDs, separated by commas; the first is the default. Add =tokens to set a context size: my-model=200000. Known models need none.",
+          "zh": "模型 ID，用逗号分隔，第一个为默认。可用“=数字”指定上下文大小，如 my-model=200000；常见模型会自动识别，不用填。",
+          "vi": "ID mô hình, cách nhau bằng dấu phẩy; mục đầu là mặc định. Thêm =số token để đặt ngữ cảnh: my-model=200000."
+        }
+      },
+      "bearer4": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Provider 4",
+          "zh": "供应商 4",
+          "vi": "Nhà cung cấp 4"
+        },
+        "title": {
+          "en": "Also send the key as a Bearer token",
+          "zh": "同时以 Bearer 方式发送密钥",
+          "vi": "Gửi khóa cả dưới dạng Bearer"
+        },
+        "description": {
+          "en": "Anthropic protocol only: for gateways that refuse x-api-key alone.",
+          "zh": "仅 Anthropic 协议：用于不接受 x-api-key 的中转站。",
+          "vi": "Chỉ giao thức Anthropic: cho cổng không nhận x-api-key."
+        }
+      },
+      "name5": {
+        "type": "string",
+        "title": {
+          "en": "Name",
+          "zh": "名称",
+          "vi": "Tên"
+        },
+        "description": {
+          "en": "Shown in the model picker. Leave blank for the address.",
+          "zh": "显示在模型选择器里。留空则显示接口地址的域名。",
+          "vi": "Hiển thị trong bộ chọn mô hình. Để trống để dùng địa chỉ."
+        },
+        "group": {
+          "en": "Provider 5",
+          "zh": "供应商 5",
+          "vi": "Nhà cung cấp 5"
+        }
+      },
+      "protocol5": {
+        "type": "enum",
+        "enum": [
+          "openaiChat",
+          "openaiResponses",
+          "anthropic",
+          "gemini"
+        ],
+        "default": "openaiChat",
+        "enumLabels": {
+          "openaiChat": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropic": "Anthropic Messages",
+          "gemini": "Google Gemini"
+        },
+        "group": {
+          "en": "Provider 5",
+          "zh": "供应商 5",
+          "vi": "Nhà cung cấp 5"
+        },
+        "title": {
+          "en": "API protocol",
+          "zh": "接口协议",
+          "vi": "Giao thức API"
+        },
+        "description": {
+          "en": "What the endpoint speaks. Most gateways take OpenAI Chat Completions.",
+          "zh": "服务端使用的接口格式。多数中转站支持 OpenAI Chat Completions。",
+          "vi": "Định dạng API của máy chủ. Hầu hết cổng hỗ trợ OpenAI Chat Completions."
+        }
+      },
+      "baseUrl5": {
+        "type": "string",
+        "placeholder": "https://api.example.com/v1",
+        "group": {
+          "en": "Provider 5",
+          "zh": "供应商 5",
+          "vi": "Nhà cung cấp 5"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "接口地址 (Base URL)",
+          "vi": "URL cơ sở API"
+        },
+        "description": {
+          "en": "With or without /v1. Leave blank for the official address of the protocol.",
+          "zh": "带不带 /v1 都可以。留空则使用该协议的官方地址。",
+          "vi": "Có hoặc không có /v1. Để trống để dùng địa chỉ chính thức."
+        }
+      },
+      "apiKey5": {
+        "type": "string",
+        "secret": true,
+        "placeholder": "sk-...",
+        "group": {
+          "en": "Provider 5",
+          "zh": "供应商 5",
+          "vi": "Nhà cung cấp 5"
+        },
+        "title": {
+          "en": "API key",
+          "zh": "API 密钥",
+          "vi": "Khóa API"
+        },
+        "description": {
+          "en": "Kept in the system's keychain; pi's shell commands do not see it.",
+          "zh": "保存在系统密钥链中，pi 执行的命令看不到它。",
+          "vi": "Lưu trong keychain hệ thống; lệnh shell của pi không thấy khóa này."
+        }
+      },
+      "models5": {
+        "type": "string",
+        "placeholder": "claude-opus-5-5, my-model=200000",
+        "group": {
+          "en": "Provider 5",
+          "zh": "供应商 5",
+          "vi": "Nhà cung cấp 5"
+        },
+        "title": {
+          "en": "Models",
+          "zh": "模型",
+          "vi": "Mô hình"
+        },
+        "description": {
+          "en": "Model IDs, separated by commas; the first is the default. Add =tokens to set a context size: my-model=200000. Known models need none.",
+          "zh": "模型 ID，用逗号分隔，第一个为默认。可用“=数字”指定上下文大小，如 my-model=200000；常见模型会自动识别，不用填。",
+          "vi": "ID mô hình, cách nhau bằng dấu phẩy; mục đầu là mặc định. Thêm =số token để đặt ngữ cảnh: my-model=200000."
+        }
+      },
+      "bearer5": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Provider 5",
+          "zh": "供应商 5",
+          "vi": "Nhà cung cấp 5"
         },
         "title": {
           "en": "Also send the key as a Bearer token",
@@ -167,9 +689,9 @@
         "type": "boolean",
         "default": true,
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "All providers",
+          "zh": "全部供应商",
+          "vi": "Mọi nhà cung cấp"
         },
         "title": {
           "en": "Thinking",
@@ -186,9 +708,9 @@
         "type": "boolean",
         "default": false,
         "group": {
-          "en": "Model provider",
-          "zh": "模型供应商",
-          "vi": "Nhà cung cấp mô hình"
+          "en": "All providers",
+          "zh": "全部供应商",
+          "vi": "Mọi nhà cung cấp"
         },
         "title": {
           "en": "Images",
@@ -213,7 +735,12 @@
           "zh": "可选的 pi 可执行文件路径。默认在 PATH 中查找。",
           "vi": "Đường dẫn tùy chọn tới tệp thực thi pi. Mặc định tìm trong PATH."
         },
-        "pathKind": "file"
+        "pathKind": "file",
+        "group": {
+          "en": "Command line tool",
+          "zh": "命令行工具",
+          "vi": "Công cụ dòng lệnh"
+        }
       }
     },
     "protocolMode": "events",

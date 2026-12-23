@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pickEffort, piEnv, toolArgs } from "./map.ts";
 import { writeExtension } from "./extension.ts";
 import { findPi, PiProcess } from "./rpc.ts";
-import { pickModel, providerSetup, type Provider } from "./settings.ts";
+import { providerSetup, type Provider } from "./settings.ts";
 
 export const INSTALL_COMMAND = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
 
@@ -130,11 +130,10 @@ export interface Applied {
 export async function applyModel(
   pi: PiProcess,
   provider: Provider,
-  chosen: string | undefined,
+  modelId: string,
   effort: string | undefined,
   sent: { provider?: string },
 ): Promise<Applied> {
-  const { id: modelId } = pickModel(provider, chosen);
   const setup = providerSetup(provider);
   const fingerprint = JSON.stringify(setup);
   if (sent.provider !== fingerprint) {
