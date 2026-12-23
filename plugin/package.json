@@ -1,0 +1,222 @@
+{
+  "name": "baocode-kernel-pi",
+  "version": "0.1.0",
+  "description": "BaoCode agent plugin for the pi coding agent (pi --mode rpc)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "pi",
+    "label": "Pi",
+    "description": {
+      "en": "pi coding agent, on a model provider of your own set here",
+      "zh": "pi 编程智能体，使用你在插件设置里填写的模型供应商",
+      "vi": "Tác nhân lập trình pi, dùng nhà cung cấp mô hình bạn đặt tại đây"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "images",
+      "rename",
+      "watchEdits",
+      "mcpServers",
+      "auxiliary",
+      "statusPanel",
+      "actions"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": false,
+    "cli": {
+      "binary": "pi",
+      "installCommand": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+      "homepage": "https://pi.dev"
+    },
+    "configSchema": {
+      "protocol": {
+        "type": "enum",
+        "enum": [
+          "openaiChat",
+          "openaiResponses",
+          "anthropic",
+          "gemini"
+        ],
+        "default": "openaiChat",
+        "enumLabels": {
+          "openaiChat": "OpenAI Chat Completions",
+          "openaiResponses": "OpenAI Responses",
+          "anthropic": "Anthropic Messages",
+          "gemini": "Google Gemini"
+        },
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "API protocol",
+          "zh": "接口协议",
+          "vi": "Giao thức API"
+        },
+        "description": {
+          "en": "What the endpoint speaks. Most gateways take OpenAI Chat Completions.",
+          "zh": "服务端使用的接口格式。多数中转站支持 OpenAI Chat Completions。",
+          "vi": "Định dạng API của máy chủ. Hầu hết cổng hỗ trợ OpenAI Chat Completions."
+        }
+      },
+      "baseUrl": {
+        "type": "string",
+        "placeholder": "https://api.example.com/v1",
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "接口地址 (Base URL)",
+          "vi": "URL cơ sở API"
+        },
+        "description": {
+          "en": "With or without /v1. Leave blank for the official address of the protocol.",
+          "zh": "带不带 /v1 都可以。留空则使用该协议的官方地址。",
+          "vi": "Có hoặc không có /v1. Để trống để dùng địa chỉ chính thức."
+        }
+      },
+      "apiKey": {
+        "type": "string",
+        "secret": true,
+        "placeholder": "sk-...",
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "API key",
+          "zh": "API 密钥",
+          "vi": "Khóa API"
+        },
+        "description": {
+          "en": "Kept in the system's keychain; pi's shell commands do not see it.",
+          "zh": "保存在系统密钥链中，pi 执行的命令看不到它。",
+          "vi": "Lưu trong keychain hệ thống; lệnh shell của pi không thấy khóa này."
+        }
+      },
+      "models": {
+        "type": "string",
+        "placeholder": "claude-opus-5-5, my-model=200000",
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "Models",
+          "zh": "模型",
+          "vi": "Mô hình"
+        },
+        "description": {
+          "en": "Model IDs, separated by commas; the first is the default. Add =tokens to set a context size: my-model=200000. Known models need none.",
+          "zh": "模型 ID，用逗号分隔，第一个为默认。可用“=数字”指定上下文大小，如 my-model=200000；常见模型会自动识别，不用填。",
+          "vi": "ID mô hình, cách nhau bằng dấu phẩy; mục đầu là mặc định. Thêm =số token để đặt ngữ cảnh: my-model=200000."
+        }
+      },
+      "bearer": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "Also send the key as a Bearer token",
+          "zh": "同时以 Bearer 方式发送密钥",
+          "vi": "Gửi khóa cả dưới dạng Bearer"
+        },
+        "description": {
+          "en": "Anthropic protocol only: for gateways that refuse x-api-key alone.",
+          "zh": "仅 Anthropic 协议：用于不接受 x-api-key 的中转站。",
+          "vi": "Chỉ giao thức Anthropic: cho cổng không nhận x-api-key."
+        }
+      },
+      "thinking": {
+        "type": "boolean",
+        "default": true,
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "Thinking",
+          "zh": "思考",
+          "vi": "Suy luận"
+        },
+        "description": {
+          "en": "Turn off when the endpoint refuses thinking parameters.",
+          "zh": "服务端不接受思考参数时关闭。",
+          "vi": "Tắt khi máy chủ từ chối tham số suy luận."
+        }
+      },
+      "images": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Model provider",
+          "zh": "模型供应商",
+          "vi": "Nhà cung cấp mô hình"
+        },
+        "title": {
+          "en": "Images",
+          "zh": "图片",
+          "vi": "Hình ảnh"
+        },
+        "description": {
+          "en": "Whether models pi does not know take images.",
+          "zh": "pi 不认识的模型是否支持图片。",
+          "vi": "Mô hình mà pi không biết có nhận hình ảnh hay không."
+        }
+      },
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the pi executable. Defaults to searching PATH.",
+          "zh": "可选的 pi 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi pi. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      }
+    },
+    "protocolMode": "events",
+    "legacyKernelIds": []
+  }
+}

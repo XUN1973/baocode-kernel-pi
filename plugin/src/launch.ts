@@ -1,0 +1,160 @@
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pickEffort, piEnv, toolArgs } from "./map.ts";
+import { writeExtension } from "./extension.ts";
+import { findPi, PiProcess } from "./rpc.ts";
+import { pickModel, providerSetup, type Provider } from "./settings.ts";
+
+export const INSTALL_COMMAND = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+
+export const sessionsDir = (pluginDataDir: string) => join(pluginDataDir, "sessions");
+
+/** pi's session files of conversation `id`. */
+export function sessionFiles(pluginDataDir: string, id: string): string[] {
+  const dir = sessionsDir(pluginDataDir);
+  try {
+    return (readdirSync(dir, { recursive: true }) as string[])
+      .filter((name) => name.endsWith(`_${id}.jsonl`))
+      .map((name) => join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Puts the folder of today into the header of a session file. pi works in the
+ * one stored there, and will not open the file once that one is gone.
+ */
+function moveSession(file: string, cwd: string): void {
+  const text = readFileSync(file, "utf8");
+  const end = text.indexOf("\n");
+  let header: any;
+  try {
+    header = JSON.parse(text.slice(0, end));
+  } catch {
+    return; // Empty or cut short: pi says what is wrong with it.
+  }
+  if (header.type !== "session" || header.cwd === cwd) return;
+  writeFileSync(`${file}.tmp`, JSON.stringify({ ...header, cwd }) + text.slice(end));
+  renameSync(`${file}.tmp`, file);
+}
+
+export interface Launch {
+  pluginDataDir: string;
+  env: Record<string, string | undefined>;
+  binaryPath?: unknown;
+  cwd: string;
+  /** Null for a session that is not saved. */
+  session: { id: string; file?: string } | null;
+  tools: string[] | null;
+  prompt: string;
+  replacePrompt?: boolean;
+  mcp: unknown[];
+  templates?: string[];
+}
+
+/** Starts pi with BaoCode's extension loaded and set up. */
+export async function launchPi(options: Launch): Promise<PiProcess> {
+  const executable = findPi(options.env, options.binaryPath);
+  if (!executable) throw new Error(`pi is not installed. Run: ${INSTALL_COMMAND}`);
+  const agent = join(options.pluginDataDir, "agent");
+  const extension = writeExtension(join(options.pluginDataDir, "extension"));
+  mkdirSync(agent, { recursive: true });
+  const { session } = options;
+  if (session?.file) moveSession(session.file, options.cwd);
+  const args = [
+    "--mode", "rpc",
+    "--offline",
+    "--no-approve",
+    "--no-extensions",
+    "--extension", "builtin:mcp",
+    "--extension", "builtin:codemode",
+    "--extension", extension,
+    "--no-context-files",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-themes",
+    ...(options.templates ?? []).flatMap((path) => ["--prompt-template", path]),
+    ...toolArgs(options.tools, options.mcp.length > 0),
+    "--agent-dir", agent,
+    "--session-dir", sessionsDir(options.pluginDataDir),
+    ...(!session ? ["--no-session"] : session.file ? ["--session", session.file] : ["--session-id", session.id]),
+  ];
+  const pi = new PiProcess(executable, args, options.cwd, piEnv(options.env));
+  try {
+    const { commands } = await pi.request({ type: "get_commands" });
+    // Without the extension the setup below would be sent to a model as text.
+    for (const name of ["baocode-setup", "baocode-provider"]) {
+      if (!commands.some((c: any) => c.name === name && c.source === "extension")) {
+        throw new Error("BaoCode's pi extension did not load.");
+      }
+    }
+    await command(pi, "baocode-setup", {
+      prompt: options.prompt,
+      replace: options.replacePrompt,
+      tools: options.tools,
+      mcp: options.mcp,
+    });
+  } catch (error) {
+    await pi.close(500);
+    throw error;
+  }
+  return pi;
+}
+
+export async function command(pi: PiProcess, name: string, payload: unknown): Promise<void> {
+  await pi.request({ type: "prompt", message: `/${name} ${JSON.stringify(payload)}` });
+}
+
+/** A model as pi has it, with what pi's own catalogue knows of it. */
+export interface PiModel {
+  provider: string;
+  id: string;
+  name: string;
+  input: string[];
+  contextWindow: number;
+}
+
+export interface Applied {
+  model: PiModel;
+  effort: string;
+  levels: string[];
+  /** Set when the wanted effort was not one of the model's. */
+  warning?: string;
+}
+
+/**
+ * Puts pi on the chosen model, or throws: it is never left to answer with
+ * another one. `sent` remembers the provider pi already has.
+ */
+export async function applyModel(
+  pi: PiProcess,
+  provider: Provider,
+  chosen: string | undefined,
+  effort: string | undefined,
+  sent: { provider?: string },
+): Promise<Applied> {
+  const { id: modelId } = pickModel(provider, chosen);
+  const setup = providerSetup(provider);
+  const fingerprint = JSON.stringify(setup);
+  if (sent.provider !== fingerprint) {
+    await command(pi, "baocode-provider", setup);
+    sent.provider = fingerprint;
+  }
+  await pi.request({ type: "set_model", provider: setup.id, modelId });
+  const state = await pi.request({ type: "get_state" });
+  const model = state.model as PiModel | undefined;
+  if (model?.provider !== setup.id || model.id !== modelId) {
+    throw new Error(`pi did not switch to model ${modelId}.`);
+  }
+  const { levels } = await pi.request({ type: "get_available_thinking_levels" });
+  const wanted = effort && effort !== "auto" ? effort : undefined;
+  const level = wanted ? pickEffort(wanted, levels) : (state.thinkingLevel as string);
+  if (wanted) await pi.request({ type: "set_thinking_level", level });
+  return {
+    model,
+    levels,
+    effort: level,
+    ...(wanted && wanted !== level ? { warning: `${model.name} has no "${wanted}" effort: using "${level}".` } : {}),
+  };
+}

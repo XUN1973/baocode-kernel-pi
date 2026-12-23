@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "scripts": { "test": "bun test --timeout 15000" },
+  "devDependencies": { "@types/bun": "*", "typescript": "^5" }
+}

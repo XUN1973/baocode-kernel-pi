@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler", "lib": ["ESNext"],
+    "strict": true, "noEmit": true, "allowImportingTsExtensions": true, "resolveJsonModule": true, "skipLibCheck": true,
+    "types": ["bun"],
+    "paths": { "@baocode/kernel-sdk": ["../baocode/kernels/sdk/src/index.ts"] }
+  },
+  "include": ["plugin/src", "test"]
+}
