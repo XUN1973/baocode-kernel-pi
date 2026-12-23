@@ -3,8 +3,10 @@ import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type H
 import { applyModel, INSTALL_COMMAND, launchPi, sessionFiles } from "./launch.ts";
 import { addUsage } from "./map.ts";
 import { findPi } from "./rpc.ts";
+import { readCache, updateCache } from "./cache.ts";
 import { addRow, providerCards } from "./page.ts";
 import { findModel, modelRef, readEntries } from "./providers.ts";
+import { LEVELS, type Model, type Provider } from "./settings.ts";
 
 export { runAction } from "./page.ts";
 
@@ -25,10 +27,10 @@ async function output(ctx: KernelHostContext, executable: string, args: string[]
   return `${stdout}\n${stderr}`;
 }
 
-let lastHealth: HealthCheckResult | null = null;
-
 export async function checkHealth(ctx: KernelHostContext): Promise<HealthCheckResult> {
-  return (lastHealth = await askHealth(ctx));
+  const health = await askHealth(ctx);
+  updateCache(ctx, { health });
+  return health;
 }
 
 async function askHealth(ctx: KernelHostContext): Promise<HealthCheckResult> {
@@ -42,21 +44,30 @@ async function askHealth(ctx: KernelHostContext): Promise<HealthCheckResult> {
   }
 }
 
-let latest: { version: string; at: number } | null = null;
-
-/** pi's newest version, asked of npm at most every ten minutes; null when it cannot be told. */
-async function latestVersion(ctx: KernelHostContext): Promise<string | null> {
-  if (latest && Date.now() - latest.at < 600_000) return latest.version;
+/** pi's newest version as npm has it; null when it cannot be told. */
+async function askLatest(ctx: KernelHostContext): Promise<string | null> {
   const npm = findExecutable("npm", { env: ctx.env });
   if (!npm) return null;
   try {
     const text = await output(ctx, npm, ["view", "@earendil-works/pi-coding-agent", "version"], AbortSignal.timeout(6000));
     const version = /\d+\.\d+\.\d+\S*/.exec(text)?.[0];
-    if (version) latest = { version, at: Date.now() };
+    if (version) updateCache(ctx, { latest: { version, at: Date.now() } });
     return version ?? null;
   } catch {
     return null;
   }
+}
+
+/** The newest version last heard of; one older than ten minutes is asked again behind the page's back. */
+async function latestVersion(ctx: KernelHostContext, quick: boolean): Promise<string | null> {
+  const { latest } = readCache(ctx);
+  if (!latest) return quick ? null : askLatest(ctx);
+  if (!quick && Date.now() - latest.at > 600_000) {
+    void askLatest(ctx).then(async (version) => {
+      if (version && version !== latest.version) ctx.reportStatusUpdated(await getStatus(ctx, true));
+    });
+  }
+  return latest.version;
 }
 
 function installAction(installed: string | undefined, newest: string | null): PluginActionSpec {
@@ -66,9 +77,9 @@ function installAction(installed: string | undefined, newest: string | null): Pl
   return { id: "install", label: { en: `Update to ${newest}`, zh: `更新到 ${newest}` }, style: "primary" };
 }
 
-/** `quick` keeps what was last found out of pi itself: for a change on the page. */
+/** `quick` takes what was last found out of pi and npm: for a change on the page. */
 export async function getStatus(ctx: KernelHostContext, quick = false): Promise<PluginStatusPanel> {
-  const [health, newest, entries] = await Promise.all([(quick && lastHealth) || checkHealth(ctx), latestVersion(ctx), readEntries(ctx)]);
+  const [health, newest, entries] = await Promise.all([(quick && readCache(ctx).health) || checkHealth(ctx), latestVersion(ctx, quick), readEntries(ctx)]);
   const ready = health.status === "ready";
   return {
     setupStage: ready ? "ready" : "needsInstall",
@@ -93,18 +104,42 @@ export async function getStatus(ctx: KernelHostContext, quick = false): Promise<
   };
 }
 
-/** The models that are enabled, each with the efforts pi has for it. */
-export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
-  const all = (await readEntries(ctx)).flatMap(({ id, provider }) => (provider ? [{ entry: id, provider }] : []));
-  if (all.length === 0) return { models: [] }; // Not set up yet: the status and a turn say so.
-  const models: KernelOption[] = all.flatMap(({ entry, provider }) =>
-    provider.models.map(({ id }) => ({
-      id: modelRef(entry, id),
-      label: id,
-      ...(all.length > 1 ? { group: { id: entry, label: provider.name } } : {}),
-    })),
+type Ready = { entry: string; provider: Provider }[];
+
+const readyProviders = async (ctx: KernelHostContext): Promise<Ready> =>
+  (await readEntries(ctx)).flatMap(({ id, provider }) => (provider ? [{ entry: id, provider }] : []));
+
+const levelsKey = (provider: Provider, model: Model) => JSON.stringify([provider.protocol, model.id, provider.thinking]);
+
+/** The efforts of a model: the user's choice, else what pi last said; undefined when it was not asked yet. */
+export function levelsOf(provider: Pick<Provider, "protocol" | "thinking">, model: Model, known = {} as Record<string, string[]>): string[] | undefined {
+  if (!provider.thinking) return ["off"];
+  if (model.efforts) return LEVELS.filter((level) => model.efforts!.includes(level));
+  return known[levelsKey(provider as Provider, model)];
+}
+
+/** The models that are enabled, each with the efforts that are known of. */
+export async function listModels(ctx: KernelHostContext): Promise<ModelListResult & { complete: boolean }> {
+  const all = await readyProviders(ctx);
+  const { levels: known } = readCache(ctx);
+  const effortsByModel: Record<string, KernelOption[]> = {};
+  let complete = true;
+  const models = all.flatMap(({ entry, provider }) =>
+    provider.models.map((model): KernelOption => {
+      const ref = modelRef(entry, model.id);
+      const levels = levelsOf(provider, model, known);
+      if (levels) effortsByModel[ref] = levels.map((level) => ({ id: level, label: level }));
+      else complete = false;
+      return { id: ref, label: model.id, ...(all.length > 1 ? { group: { id: entry, label: provider.name } } : {}) };
+    }),
   );
-  if (!findPi(ctx.env, ctx.config.binaryPath)) return { models };
+  return { models, effortsByModel, complete };
+}
+
+/** Asks pi for the efforts of every model whose were not chosen by the user. */
+export async function askLevels(ctx: KernelHostContext): Promise<void> {
+  const all = (await readyProviders(ctx)).filter(({ provider }) => provider.thinking && provider.models.some((m) => !m.efforts));
+  if (all.length === 0 || !findPi(ctx.env, ctx.config.binaryPath)) return;
   const pi = await launchPi({
     pluginDataDir: ctx.pluginDataDir,
     env: ctx.env,
@@ -116,18 +151,23 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
     mcp: [],
   });
   try {
-    const effortsByModel: Record<string, KernelOption[]> = {};
+    const levels: Record<string, string[]> = {};
     const sent = {};
-    for (const { entry, provider } of all) {
-      for (const { id } of provider.models) {
-        const { levels } = await applyModel(pi, provider, id, undefined, sent);
-        effortsByModel[modelRef(entry, id)] = levels.map((level) => ({ id: level, label: level }));
+    for (const { provider } of all) {
+      for (const model of provider.models) {
+        if (!model.efforts) levels[levelsKey(provider, model)] = (await applyModel(pi, provider, model.id, undefined, sent)).levels;
       }
     }
-    return { models, effortsByModel };
+    updateCache(ctx, { levels: { ...readCache(ctx).levels, ...levels } });
   } finally {
     await pi.close();
   }
+}
+
+export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
+  await askLevels(ctx);
+  const { complete: _, ...result } = await listModels(ctx);
+  return result.models.length > 0 ? result : { models: [] }; // Not set up yet: the status and a turn say so.
 }
 
 export async function installPi(ctx: KernelHostContext, signal: AbortSignal): Promise<PluginActionResult> {

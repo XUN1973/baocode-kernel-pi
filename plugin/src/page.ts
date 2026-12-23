@@ -1,7 +1,8 @@
 import type { KernelHostContext, PluginActionResult, PluginActionSpec, PluginStatusCard, PluginStatusRow } from "@baocode/kernel-sdk";
 import { type Entry, MAIN, modelRef, readEntries, readStore, secretKey, type StoredModel, updateModels, writeStore } from "./providers.ts";
-import { PROTOCOLS, type Protocol, readBaseUrl, readModels, sayIn } from "./settings.ts";
-import { auxiliaryPrompt, getModels, getStatus, installPi } from "./status.ts";
+import { LEVELS, PROTOCOLS, type Protocol, readBaseUrl, readModels, sayIn } from "./settings.ts";
+import { readCache } from "./cache.ts";
+import { askLevels, auxiliaryPrompt, getStatus, installPi, levelsOf, listModels } from "./status.ts";
 import { fetchModels, guessProtocol } from "./upstream.ts";
 import { type ModelRow, showModels } from "./window.ts";
 
@@ -87,7 +88,7 @@ function enabledCard({ id, catalogue }: Entry): PluginStatusCard[] {
         const test = tested.get(modelRef(id, model.id));
         return {
           label: model.id,
-          value: [test?.seconds, model.contextWindow ? size(model.contextWindow) : ""].filter(Boolean).join(" · "),
+          value: [test?.seconds, model.efforts?.join(" / "), model.contextWindow ? size(model.contextWindow) : ""].filter(Boolean).join(" · "),
           ...(test?.failed ? { badge: { label: { en: "Test failed", zh: "测试失败" }, tone: "error" as const } } : {}),
           // One named in the settings form is taken out there.
           ...(model.fixed ? {} : { action: { id: `off:${id}:${model.id}`, label: { en: "Disable", zh: "停用" } } }),
@@ -122,7 +123,7 @@ export async function runAction(ctx: KernelHostContext, actionId: string, signal
   const say = sayIn(ctx.locale);
   try {
     const result = await act(ctx, what!, id, model, signal);
-    if (result.changed) publishModels(ctx);
+    if (result.changed) await publishModels(ctx);
     const outcome = { ok: result.ok ?? true, ...(result.message ? { message: result.message } : {}) };
     if (what === "test" || what === "testall") return { ...outcome, refreshStatus: true };
     ctx.reportStatusUpdated(await getStatus(ctx, true));
@@ -243,7 +244,19 @@ async function addProvider(ctx: KernelHostContext, signal: AbortSignal): Promise
 /** Until the window is closed: BaoCode ends a plugin that has nothing to do. */
 async function manageModels(ctx: KernelHostContext, { id, name }: Entry, signal: AbortSignal): Promise<void> {
   ctx.reportActionProgress(`models:${id}`, null, { en: "Choose models in the window; close it when done.", zh: "请在弹出的窗口里选择模型，完成后关闭窗口。" });
-  const rows = async () => ((await readEntries(ctx)).find((e) => e.id === id)?.catalogue ?? []).map((m) => windowRow(id, m, ctx.locale));
+  const rows = async () => {
+    const entry = (await readEntries(ctx)).find((e) => e.id === id);
+    const { levels: known } = readCache(ctx);
+    return (entry?.catalogue ?? []).map((m) => ({
+      ...windowRow(id, m, ctx.locale),
+      ...(m.enabled && !m.fixed ? { levels: levelsOf({ protocol: entry!.protocol, thinking: ctx.config.thinking !== false }, m, known) ?? [], custom: Boolean(m.efforts) } : {}),
+    }));
+  };
+  const change = async (model: string, what: Partial<StoredModel>) => {
+    updateModels(ctx, id, (models) => models.map((m) => (m.id === model ? { ...m, ...what } : m)));
+    await publishModels(ctx);
+    ctx.reportStatusUpdated(await getStatus(ctx, true));
+  };
   await showModels(
     ctx,
     {
@@ -251,10 +264,13 @@ async function manageModels(ctx: KernelHostContext, { id, name }: Entry, signal:
       rows,
       async toggle(model, enabled) {
         if (enabled) tested.delete(modelRef(id, model));
-        updateModels(ctx, id, (models) => models.map((m) => (m.id === model ? { ...m, enabled } : m)));
-        publishModels(ctx);
-        ctx.reportStatusUpdated(await getStatus(ctx, true));
+        await change(model, { enabled });
       },
+      async setLevels(model, levels) {
+        const efforts = levels && LEVELS.filter((level) => levels.includes(level));
+        await change(model, { efforts: efforts?.length ? efforts : undefined });
+      },
+      watch: (refresh) => (refreshWindow = refresh),
     },
     signal,
   );
@@ -298,11 +314,24 @@ async function testModels(ctx: KernelHostContext, entry: Entry, all: boolean, si
 }
 
 let publishing: ReturnType<typeof setTimeout> | undefined;
+/** Set while a window of models is open: shows it what has changed. */
+let refreshWindow: (() => void) | undefined;
 
-/** Tells BaoCode the models once the clicking has stopped: pi is started to ask for their efforts. */
-function publishModels(ctx: KernelHostContext): void {
+/** Tells BaoCode the models at once, and again when pi has said the efforts of new ones. */
+async function publishModels(ctx: KernelHostContext): Promise<void> {
+  const { complete, ...result } = await listModels(ctx);
+  ctx.reportModelsUpdated(result);
   clearTimeout(publishing);
-  publishing = setTimeout(() => {
-    getModels(ctx).then((models) => ctx.reportModelsUpdated(models)).catch((error) => ctx.log("warn", `Models: ${error}`));
-  }, 800);
+  if (complete) return;
+  // Once the clicking has stopped: pi is started for it.
+  publishing = setTimeout(async () => {
+    try {
+      await askLevels(ctx);
+      const { complete: _, ...asked } = await listModels(ctx);
+      ctx.reportModelsUpdated(asked);
+      refreshWindow?.();
+    } catch (error) {
+      ctx.log("warn", `Models: ${error}`);
+    }
+  }, 300);
 }

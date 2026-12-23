@@ -47,6 +47,16 @@ export default function (pi: any) {
     return undefined;
   };
 
+  // The user's choice of levels: null hides one, and xhigh and max are there only when named.
+  const levelMap = (chosen: string[], map: any) =>
+    Object.fromEntries(
+      ["off", "minimal", "low", "medium", "high", "xhigh", "max"].flatMap((level) => {
+        if (!chosen.includes(level)) return [[level, null]];
+        const value = map?.[level] ?? (level === "xhigh" || level === "max" ? level : undefined);
+        return value === undefined ? [] : [[level, value]];
+      }),
+    );
+
   const complete = (all: any[], api: string, model: any) => {
     const entry = known(all, model.id);
     const contextWindow = model.contextWindow ?? entry?.contextWindow ?? 128000;
@@ -56,8 +66,12 @@ export default function (pi: any) {
     return {
       id: model.id,
       name: model.id,
-      reasoning: model.thinking && (entry?.reasoning ?? true),
-      ...(entry?.thinkingLevelMap ? { thinkingLevelMap: entry.thinkingLevelMap } : {}),
+      reasoning: model.thinking && (model.efforts ? true : (entry?.reasoning ?? true)),
+      ...(model.efforts
+        ? { thinkingLevelMap: levelMap(model.efforts, entry?.thinkingLevelMap) }
+        : entry?.thinkingLevelMap
+          ? { thinkingLevelMap: entry.thinkingLevelMap }
+          : {}),
       ...(Object.keys(compat).length > 0 ? { compat } : {}),
       input: entry?.input ?? (model.images ? ["text", "image"] : ["text"]),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

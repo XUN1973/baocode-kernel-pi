@@ -17,9 +17,14 @@ export interface Provider extends Connection {
   models: Model[];
 }
 
+/** Every effort level pi knows, lowest first. */
+export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 export interface Model {
   id: string;
   contextWindow?: number;
+  /** The effort levels to offer; pi's own for the model when left out. */
+  efforts?: string[];
 }
 
 export type Protocol = "openaiChat" | "openaiResponses" | "anthropic" | "gemini";

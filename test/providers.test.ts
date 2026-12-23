@@ -78,6 +78,8 @@ async function openWindow(id: string) {
     url, rows, abort, action, read,
     toggle: async (model: string, enabled: boolean): Promise<ModelRow[]> =>
       (await fetch(`${url}/toggle`, { method: "POST", headers: { origin: new URL(url).origin }, body: JSON.stringify({ id: model, enabled }) })).json() as any,
+    levels: async (model: string, levels: string[] | null): Promise<ModelRow[]> =>
+      (await fetch(`${url}/levels`, { method: "POST", headers: { origin: new URL(url).origin }, body: JSON.stringify({ id: model, levels }) })).json() as any,
     close: () => (page.abort(), action),
   };
 }
@@ -247,4 +249,58 @@ test("the enabled models are listed below the buttons of their provider", async 
   expect(listed()!.map((r) => r[0])).toEqual(["b"]);
   await run(`off:${id}:b`);
   expect(listed()).toBeUndefined();
+});
+
+test("the effort levels of a model are chosen in the window, and reach BaoCode and the provider", async () => {
+  const { id } = await add();
+  const reports: any[] = [];
+  box.host.reportModelsUpdated = (result: any) => void reports.push(result);
+  const w = await openWindow(id);
+  const ref = `${id}:vendor/x:free`;
+  // At once, before pi was asked; then with what pi says, shown in the window as well.
+  await w.toggle("vendor/x:free", true);
+  expect(reports[0]).toMatchObject({ models: [{ id: ref }], effortsByModel: {} });
+  expect(await w.read()).toContain('"levels":["off","minimal","low","medium","high"],"custom":false');
+  expect(reports.at(-1).effortsByModel[ref].map((e: any) => e.id)).toEqual(["off", "minimal", "low", "medium", "high"]);
+
+  const chosen = await w.levels("vendor/x:free", ["max", "low", "nonsense"]);
+  expect(chosen[0]).toMatchObject({ levels: ["low", "max"], custom: true });
+  expect(reports.at(-1).effortsByModel[ref].map((e: any) => e.id)).toEqual(["low", "max"]);
+  await w.close();
+  expect((await getModels(box.host)).effortsByModel![ref]!.map((e) => e.id)).toEqual(["low", "max"]);
+  const s = session(box, { model: ref, effort: "max" });
+  await s.send("hi");
+  await s.kernel.select!("effort", "low");
+  await s.send("again");
+  await s.kernel.dispose!();
+  expect(model.requests.map((r) => r.body.reasoning_effort)).toEqual(["max", "low"]);
+
+  const again = await openWindow(id);
+  expect((await again.levels("vendor/x:free", null))[0]).toMatchObject({ levels: ["off", "minimal", "low", "medium", "high"], custom: false });
+  await again.close();
+}, 30_000);
+
+test("a click is not kept waiting for pi or npm", async () => {
+  const { id } = await add();
+  await getStatus(box.host);
+  const w = await openWindow(id);
+  await w.toggle("b", true);
+  await w.close();
+  await getModels(box.host);
+  // Both would fail now.
+  box.host.env.PATH = box.host.env.Path = "";
+  let listed = 0;
+  box.host.reportModelsUpdated = () => void (listed = performance.now());
+  const started = performance.now();
+  await run(`off:${id}:b`);
+  expect(listed - started).toBeLessThan(200);
+  expect(performance.now() - started).toBeLessThan(200);
+  expect(panel.version).toMatch(/^\d/);
+});
+
+test("a gateway's name for a model is known by the model's own", async () => {
+  box.host.config = { baseUrl: base(), models: "deepseek-v4.1-flash, global:deepseek-v4.1-flash, vendor/deepseek-v4.1-flash:free, global:deepseek-v4.1-flash-sg" };
+  box.host.secrets = { apiKey: "k" };
+  const { effortsByModel } = await getModels(box.host);
+  for (const levels of Object.values(effortsByModel!)) expect(levels.map((l) => l.id)).toEqual(["off", "low", "high", "max"]);
 });

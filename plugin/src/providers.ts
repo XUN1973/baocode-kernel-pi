@@ -102,7 +102,7 @@ function entry(ctx: KernelHostContext, id: string, fields: Record<string, unknow
   } catch (error) {
     return { ...known, connection: null, error: (error as Error).message };
   }
-  const models = catalogue.filter((m) => m.enabled).map(({ id: model, contextWindow }) => ({ id: model, ...(contextWindow ? { contextWindow } : {}) }));
+  const models = catalogue.filter((m) => m.enabled).map(({ id: model, contextWindow, efforts }) => ({ id: model, ...(contextWindow ? { contextWindow } : {}), ...(efforts ? { efforts } : {}) }));
   const ready = { ...known, name: connection.name, baseUrl: connection.baseUrl, connection };
   if (models.length === 0) return { ...ready, error: say("Enable a model of this provider.", "请为这个供应商启用至少一个模型。") };
   return { ...ready, provider: { ...connection, thinking: ctx.config.thinking !== false, images: ctx.config.images === true, models } };

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { findExecutable, type KernelHostContext } from "@baocode/kernel-sdk";
-import { sayIn } from "./settings.ts";
+import { LEVELS, sayIn } from "./settings.ts";
 
 export interface ModelRow {
   id: string;
@@ -11,12 +11,20 @@ export interface ModelRow {
   failed?: boolean;
   /** Named in the settings form: switched off there only. */
   fixed?: boolean;
+  /** Its effort levels, empty while not known; left out where they cannot be chosen. */
+  levels?: string[];
+  /** Whether the levels are the user's choice. */
+  custom?: boolean;
 }
 
 export interface ModelsWindow {
   title: string;
   rows(): Promise<ModelRow[]>;
   toggle(model: string, enabled: boolean): Promise<void>;
+  /** Null for pi's own. */
+  setLevels(model: string, levels: string[] | null): Promise<void>;
+  /** Is given what shows the rows anew, and undefined at the end. */
+  watch(refresh: (() => void) | undefined): void;
 }
 
 /** A page that is reloaded is back sooner than this. */
@@ -67,6 +75,11 @@ export async function showModels(ctx: KernelHostContext, view: ModelsWindow, sig
         await view.toggle(String(id), enabled === true);
         return Response.json(await view.rows());
       }
+      if (request.method === "POST" && pathname === `${root}/levels` && request.headers.get("origin") === origin) {
+        const { id, levels } = (await request.json()) as { id: string; levels: unknown };
+        await view.setLevels(String(id), Array.isArray(levels) ? levels.map(String) : null);
+        return Response.json(await view.rows());
+      }
       return new Response(null, { status: 404 });
     },
   });
@@ -74,11 +87,16 @@ export async function showModels(ctx: KernelHostContext, view: ModelsWindow, sig
   signal.addEventListener("abort", abort, { once: true });
   try {
     if (signal.aborted) return;
+    view.watch(async () => {
+      const data = `data: ${JSON.stringify(await view.rows())}\n\n`;
+      for (const page of pages) page.enqueue(data);
+    });
     await open(ctx, `http://127.0.0.1:${server.port}${root}`);
     await closed.promise;
     for (const page of pages) page.enqueue("event: close\ndata: 1\n\n");
     if (pages.size > 0) await Bun.sleep(200);
   } finally {
+    view.watch(undefined);
     clearTimeout(timer);
     signal.removeEventListener("abort", abort);
     await server.stop(true);
@@ -137,9 +155,20 @@ h1{margin:0;font-size:16px;line-height:22px;font-weight:600}
 #search:focus{border-color:var(--accent)}
 #search::-webkit-search-cancel-button{filter:grayscale(1)}
 main{flex:1;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--off) transparent;scrollbar-gutter:stable;margin:0 20px 20px;border-radius:10px;background:var(--card)}
-label{display:flex;align-items:center;gap:12px;min-height:42px;padding:8px 14px;border-top:1px solid var(--line);cursor:pointer}
-label:first-child{border-top:0}
-label:hover{background:var(--hover)}
+.row{border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.row:hover{background:var(--hover)}
+label{display:flex;align-items:center;gap:12px;min-height:42px;padding:8px 14px;cursor:pointer}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.effort{margin:-6px 14px 10px;color:var(--dim);font-size:12px;text-align:left}
+.effort:hover{color:var(--text)}
+.levels{display:flex;flex-wrap:wrap;gap:6px;margin:0 14px 12px}
+.levels button{height:26px;padding:0 10px;border:1px solid var(--line);border-radius:7px;font-size:12px;color:var(--dim)}
+.levels button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--knob)}
+.levels button.auto{border-color:transparent}
+.levels button.auto:hover{color:var(--text)}
+.levels button:disabled{opacity:.45;cursor:default}
 label.fixed{cursor:default}
 .id{flex:1;min-width:0;overflow-wrap:anywhere}
 .detail{color:var(--dim);font-size:12px;white-space:nowrap}
@@ -157,25 +186,49 @@ input:disabled{opacity:.55}
 <main id="list"></main>
 <script>
 const zh=${say("false", "true")},root=location.pathname,list=document.getElementById("list"),search=document.getElementById("search"),count=document.getElementById("count");
+const levels=${JSON.stringify(LEVELS)},open=new Set();
 let rows=[],over=false;
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 function draw(){
   const words=search.value.trim().toLowerCase(),found=rows.filter(r=>r.id.toLowerCase().includes(words)),on=rows.filter(r=>r.enabled).length;
   count.textContent=(zh?"已启用 "+on+" 个，共 "+rows.length+" 个":on+" of "+rows.length+" enabled")+(words?(zh?"，找到 "+found.length+" 个":", "+found.length+" found"):"");
-  const focus=document.activeElement?.dataset?.id;
+  const focus=document.activeElement?.dataset?.key;
   list.replaceChildren(...found.map(r=>{
-    const row=el("label",r.fixed?"fixed":""),box=el("input");
-    box.type="checkbox";box.setAttribute("role","switch");box.checked=r.enabled;box.disabled=Boolean(r.fixed)||over;box.dataset.id=r.id;
+    const row=el("div","row"),line=el("label",r.fixed?"fixed":""),box=el("input");
+    box.type="checkbox";box.setAttribute("role","switch");box.checked=r.enabled;box.disabled=Boolean(r.fixed)||over;box.dataset.key="on "+r.id;
     box.onchange=()=>toggle(r,box.checked);
-    row.append(el("span","id",r.id),el("span","detail"+(r.failed?" failed":""),r.detail),box);
+    line.append(el("span","id",r.id),el("span","detail"+(r.failed?" failed":""),r.detail),box);
+    row.append(line);
+    if(r.enabled&&r.levels)row.append(...effort(r));
     return row}));
   if(!found.length)list.append(el("div","none",zh?"没有匹配的模型":"No model matches"));
-  if(focus)[...list.querySelectorAll("input")].find(b=>b.dataset.id===focus)?.focus();
+  if(focus)[...list.querySelectorAll("[data-key]")].find(b=>b.dataset.key===focus)?.focus();
+}
+function effort(r){
+  const shown=open.has(r.id),head=el("button","effort",(zh?"思考强度：":"Effort: ")+(r.custom?r.levels.join(" / "):(zh?"自动":"automatic")+(r.levels.length?" · "+r.levels.join(" / "):""))+(shown?"  ▴":"  ▾"));
+  head.type="button";head.dataset.key="effort "+r.id;head.setAttribute("aria-expanded",shown);
+  head.onclick=()=>{shown?open.delete(r.id):open.add(r.id);draw()};
+  if(!shown)return[head];
+  const box=el("div","levels");
+  for(const level of levels){
+    const on=r.levels.includes(level),b=el("button","",level);
+    b.type="button";b.dataset.key=level+" "+r.id;b.setAttribute("aria-pressed",on);b.disabled=over||(on&&r.levels.length===1);
+    b.onclick=()=>choose(r,levels.filter(l=>l===level?!on:r.levels.includes(l)));
+    box.append(b)}
+  if(r.custom){const b=el("button","auto",zh?"恢复自动":"Automatic");b.type="button";b.disabled=over;b.onclick=()=>choose(r,null);box.append(b)}
+  return[head,box]}
+const post=async(path,body)=>{const r=await fetch(root+path,{method:"POST",body:JSON.stringify(body)});if(!r.ok)throw 0;return r.json()};
+const unsaved=()=>{if(!over)count.textContent=zh?"没有保存成功，请重试":"Not saved, try again"};
+async function choose(r,next){
+  const before=[r.levels,r.custom];
+  if(next){r.levels=next;r.custom=true;draw()}
+  try{rows=await post("/levels",{id:r.id,levels:next});draw()}
+  catch{[r.levels,r.custom]=before;draw();unsaved()}
 }
 async function toggle(row,enabled){
   row.enabled=enabled;draw();
-  try{const r=await fetch(root+"/toggle",{method:"POST",body:JSON.stringify({id:row.id,enabled})});if(!r.ok)throw 0;await r.json()}
-  catch{row.enabled=!enabled;draw();if(!over)count.textContent=zh?"没有保存成功，请重试":"Not saved, try again"}
+  try{rows=await post("/toggle",{id:row.id,enabled});draw()}
+  catch{row.enabled=!enabled;draw();unsaved()}
 }
 function end(){over=true;events.close();draw();search.disabled=true;count.textContent=zh?"已结束，可以关闭这个窗口":"Done: this window can be closed"}
 const events=new EventSource(root+"/events");
