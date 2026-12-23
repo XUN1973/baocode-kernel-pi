@@ -26,12 +26,23 @@ export default function (pi: any) {
   /** The catalogue's entry of a model, or of its nearest relative (claude-opus-5-9 is taken for a claude-opus-5-5). */
   const known = (all: any[], id: string) => {
     const makers = all.filter((m) => MAKERS.includes(m.provider));
-    const name = id.slice(id.lastIndexOf("/") + 1).toLowerCase();
+    // Without what a gateway puts around it: vendor/, global:, :free.
+    const name = id.slice(id.lastIndexOf("/") + 1).toLowerCase().split(":").sort((a, b) => b.length - a.length)[0];
     const exact = makers.find((m) => m.id.toLowerCase() === name);
     if (exact) return exact;
+    // One its maker's list lacks: a reseller's entry tells its levels and input, not what an endpoint takes.
+    const resold = (alike: string) => {
+      const entries = all.filter((m) => !m.provider.startsWith("baocode-") && m.id.toLowerCase().split("/").pop() === alike);
+      const entry = entries.find((m) => m.provider === "openrouter") ?? entries[0];
+      return entry && { reasoning: entry.reasoning, thinkingLevelMap: entry.thinkingLevelMap, input: entry.input };
+    };
+    const same = resold(name);
+    if (same) return same;
     for (let stem = name.replace(/-[^-]*$/, ""); /\d/.test(stem) && stem.includes("-"); stem = stem.replace(/-[^-]*$/, "")) {
       const relatives = makers.filter((m) => m.id.toLowerCase() === stem || m.id.toLowerCase().startsWith(stem + "-"));
       if (relatives.length > 0) return relatives.sort((a, b) => (a.id < b.id ? 1 : -1))[0];
+      const other = resold(stem);
+      if (other) return other;
     }
     return undefined;
   };
