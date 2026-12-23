@@ -1,11 +1,12 @@
 import { rmSync } from "node:fs";
-import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginActionSpec, type PluginStatusPanel } from "@baocode/kernel-sdk";
+import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginActionSpec, type PluginStatusPanel, type PluginStatusRow } from "@baocode/kernel-sdk";
 import { applyModel, INSTALL_COMMAND, launchPi, sessionFiles } from "./launch.ts";
 import { addUsage } from "./map.ts";
 import { findPi } from "./rpc.ts";
 import { readCache, updateCache } from "./cache.ts";
 import { addRow, providerCards } from "./page.ts";
 import { findModel, modelRef, readEntries } from "./providers.ts";
+import { chosenBash } from "./shell.ts";
 import { LEVELS, type Model, type Provider } from "./settings.ts";
 
 export { runAction } from "./page.ts";
@@ -77,6 +78,14 @@ function installAction(installed: string | undefined, newest: string | null): Pl
   return { id: "install", label: { en: `Update to ${newest}`, zh: `更新到 ${newest}` }, style: "primary" };
 }
 
+/** Follows Settings → General → Command Line, on Windows. */
+function shellRow(ctx: KernelHostContext): PluginStatusRow[] {
+  if (process.platform !== "win32") return [];
+  const bash = chosenBash(ctx.dataDir);
+  const value = bash?.bao ? `BaoCode Bash ${bash.bao}` : (bash?.path ?? "Git Bash");
+  return [{ label: { en: "Runs commands in", zh: "命令行" }, value }];
+}
+
 /** `quick` takes what was last found out of pi and npm: for a change on the page. */
 export async function getStatus(ctx: KernelHostContext, quick = false): Promise<PluginStatusPanel> {
   const [health, newest, entries] = await Promise.all([(quick && readCache(ctx).health) || checkHealth(ctx), latestVersion(ctx, quick), readEntries(ctx)]);
@@ -94,6 +103,7 @@ export async function getStatus(ctx: KernelHostContext, quick = false): Promise<
           ? [
               { label: { en: "Version", zh: "版本" }, value: health.version ?? "?", ...(newest && newest === health.version ? { badge: { label: { en: "Latest", zh: "已是最新" }, tone: "success" as const } } : {}) },
               { label: { en: "Path", zh: "路径" }, value: health.detail!, monospace: true },
+              ...shellRow(ctx),
               addRow(entries.filter((e) => e.provider).length),
             ]
           : [{ label: { en: "Problem", zh: "问题" }, value: health.message ?? "" }, addRow(0)],

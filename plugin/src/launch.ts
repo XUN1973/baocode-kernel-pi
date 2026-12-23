@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { pickEffort, piEnv, toolArgs } from "./map.ts";
 import { writeExtension } from "./extension.ts";
 import { findPi, PiProcess } from "./rpc.ts";
+import { BAO_BASH_NOTE, type Bash, setShell } from "./shell.ts";
 import { LEVELS, providerSetup, type Provider } from "./settings.ts";
 
 export const INSTALL_COMMAND = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
@@ -50,6 +51,8 @@ export interface Launch {
   prompt: string;
   replacePrompt?: boolean;
   mcp: unknown[];
+  /** What its commands run in; null for the bash pi finds. */
+  bash?: Bash | null;
   templates?: string[];
 }
 
@@ -60,6 +63,7 @@ export async function launchPi(options: Launch): Promise<PiProcess> {
   const agent = join(options.pluginDataDir, "agent");
   const extension = writeExtension(join(options.pluginDataDir, "extension"));
   mkdirSync(agent, { recursive: true });
+  if (options.bash !== undefined) setShell(agent, options.bash);
   const { session } = options;
   if (session?.file) moveSession(session.file, options.cwd);
   const args = [
@@ -90,7 +94,7 @@ export async function launchPi(options: Launch): Promise<PiProcess> {
       }
     }
     await command(pi, "baocode-setup", {
-      prompt: options.prompt,
+      prompt: [options.bash?.bao ? BAO_BASH_NOTE : "", options.prompt].filter(Boolean).join("\n\n"),
       replace: options.replacePrompt,
       tools: options.tools,
       mcp: options.mcp,

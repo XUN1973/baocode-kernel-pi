@@ -6,6 +6,7 @@ import { applyModel, launchPi, sessionFiles, type Applied } from "./launch.ts";
 import { piTools } from "./map.ts";
 import type { PiProcess, PiRecord } from "./rpc.ts";
 import { findModel } from "./providers.ts";
+import { type Bash, chosenBash } from "./shell.ts";
 import { TurnView } from "./turn.ts";
 
 interface Active {
@@ -33,6 +34,8 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
   let effort = ctx.effort;
   let title: string | undefined;
   let pi: PiProcess | null = null;
+  /** What `pi` was started with. */
+  let bash: Bash | null = null;
   let starting: Promise<PiProcess> | null = null;
   let sent: { provider?: string } = {};
   let active: Active | null = null;
@@ -47,7 +50,9 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
     if (pi?.alive) return Promise.resolve(pi);
     starting ??= (async () => {
       const brief = ctx.brief ? formatForeignBriefBody(ctx.brief) : null;
+      bash = chosenBash(ctx.host.dataDir);
       const next = await launchPi({
+        bash,
         pluginDataDir: ctx.host.pluginDataDir,
         env,
         binaryPath: ctx.host.config.binaryPath,
@@ -185,6 +190,8 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
       const lost = ctx.resume !== undefined && sessionFiles(ctx.host.pluginDataDir, id).length === 0;
       // Read for each turn: what is saved in the settings holds from the next one.
       const chosen = await findModel(ctx.host, model);
+      // pi reads its shell only as it starts: another was picked, or this one was updated.
+      if (pi?.alive && chosenBash(ctx.host.dataDir)?.path !== bash?.path) await stop();
       const process = await start();
       const applied = await applyModel(process, chosen.provider, chosen.id, effort, sent);
       turn.applied = applied;
@@ -233,6 +240,10 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
     // A turn ended by closing is a stopped one, not a failed one.
     if (active) active.cancelled = true;
     await starting?.catch(() => {});
+    await stop();
+  }
+
+  async function stop(): Promise<void> {
     const process = pi;
     pi = null;
     await process?.close();
