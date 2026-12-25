@@ -209,6 +209,22 @@ describe("a turn", () => {
     expect(await getModels(box.host)).toEqual({ models: [] });
   });
 
+  test("lists the models also when pi does not start, and asks it only for what is not known", async () => {
+    fill(box, { baseUrl: model.url, models: "org/m1" });
+    const known = await getModels(box.host);
+    // Bun has no "rpc" mode: it ends at once.
+    box.host.config.binaryPath = process.execPath;
+    const logged: string[] = [];
+    box.host.log = (_: string, text: string) => void logged.push(text);
+    expect(await getModels(box.host, false)).toEqual(known);
+    expect(logged).toEqual([]);
+    box.host.config.models = "org/m1, org/m2";
+    const { models, effortsByModel } = await getModels(box.host, false);
+    expect(models.map((m) => m.id)).toEqual(["org/m1", "org/m2"]);
+    expect(Object.keys(effortsByModel!)).toEqual(["org/m1"]);
+    expect(logged).toHaveLength(1);
+  });
+
   test("tests the connection", async () => {
     const run = () => runAction(box.host, "test", new AbortController().signal);
     expect(await run()).toMatchObject({ ok: true });

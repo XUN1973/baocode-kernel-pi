@@ -5,6 +5,7 @@
 ///   BUN=<bun> PI_PLUGIN=<folder> flutter test <this file>
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -152,13 +153,17 @@ void main() {
   late Directory temp;
   late HttpServer server;
   late IoKernelPluginManager manager;
-  PluginClaudeTransport? transport;
+  ClaudeCodeTransport? transport;
   final asked = <_Asked>[];
+
+  /// Holds the model's answers back until completed.
+  Completer<void>? hold;
   final out = <Map<String, Object?>>[];
 
   setUp(() async {
     asked.clear();
     out.clear();
+    hold = null;
     temp = await Directory.systemTemp.createTemp('pi_e2e_');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -171,6 +176,7 @@ void main() {
         },
         body: body,
       ));
+      await hold?.future;
       request.response.headers.set('content-type', 'text/event-stream');
       request.response.write(_answer(request.uri.path));
       await request.response.close();
@@ -217,12 +223,18 @@ void main() {
     }
   });
 
-  Future<void> start(String? model, {String session = 'e2e', String? file}) async {
+  Future<void> start(
+    String? model, {
+    String session = 'e2e',
+    String? file,
+    SessionStore? store,
+  }) async {
     transport = await PluginClaudeTransport.start(
       ClaudeLaunch(cwd: temp.path, pluginId: 'pi', model: model),
       pluginId: 'pi',
       label: 'Pi',
-      store: SessionStore(sessionId: session, cwd: temp.path, file: file),
+      store:
+          store ?? SessionStore(sessionId: session, cwd: temp.path, file: file),
       createKernel: (context) => manager.createSession('pi', context)!,
     );
     transport!.messages.listen((m) {
@@ -244,11 +256,12 @@ void main() {
     });
   }
 
-  Future<Map<String, Object?>> say(String text) async {
+  Future<Map<String, Object?>> say(String text, {String? uuid}) async {
     int results() => out.where((m) => m['type'] == 'result').length;
     final before = results();
     transport!.write({
       'type': 'user',
+      'uuid': ?uuid,
       'message': {'role': 'user', 'content': text},
     });
     for (var i = 0; i < 2000 && results() == before; i++) {
@@ -278,6 +291,41 @@ void main() {
       ['claude-opus-5-6', 'my-model'],
     );
   });
+
+  test(
+    'the list follows the enabled models, whether pi starts or not',
+    () async {
+      List<String> ids() => [
+        for (final m in manager.cachedModelsOf('pi')) m.id,
+      ];
+      // As the model menu does each time it is opened.
+      Future<void> open() async {
+        final watch = Stopwatch()..start();
+        await manager.refreshPluginModels('pi', refresh: false);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+        expect(manager.modelLoadError('pi'), isNull);
+      }
+
+      await fill({'apiKey': 'k', 'models': 'a, b'});
+      await open();
+      expect(ids(), ['a', 'b']);
+      await fill({'models': 'b, c'});
+      await open();
+      expect(ids(), ['b', 'c']);
+      // Bun is no pi: it ends at once.
+      await fill({'binaryPath': env['BUN'], 'models': 'b, c, d'});
+      await open();
+      expect(ids(), ['b', 'c', 'd']);
+      await fill({'models': null});
+      await open();
+      expect(ids(), isEmpty);
+      expect(manager.hasNoModels('pi'), isTrue);
+      await fill({'models': 'e'});
+      await open();
+      expect(ids(), ['e']);
+      expect(manager.hasNoModels('pi'), isFalse);
+    },
+  );
 
   test('speaks each protocol, in one conversation', () async {
     await start(null);
@@ -362,5 +410,185 @@ void main() {
     await start('m', file: file);
     await say('next');
     expect(asked.last.body, contains('REMEMBER-ME'));
+  });
+
+  int times(String body, String part) => part.allMatches(body).length;
+
+  Future<Map<String, Object?>> control(Map<String, Object?> request) async {
+    final id = 'c${out.length}';
+    transport!.write({
+      'type': 'control_request',
+      'request_id': id,
+      'request': request,
+    });
+    Map<Object?, Object?>? answer;
+    for (var i = 0; i < 1500 && answer == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      answer = out
+          .where((m) => m['type'] == 'control_response')
+          .map((m) => m['response'] as Map)
+          .where((r) => r['request_id'] == id)
+          .firstOrNull;
+    }
+    return (answer!['response'] as Map).cast<String, Object?>();
+  }
+
+  test('a rewind takes the message back from pi too', () async {
+    await fill({'apiKey': 'k', 'models': 'm'});
+    await start('m', file: p.join(temp.path, 'e2e.jsonl'));
+    await say('KEPT-FIRST', uuid: 'u1');
+    await say('TAKEN-BACK', uuid: 'u2');
+    final answer = await control({
+      'subtype': 'rewind_conversation',
+      'target_message_uuid': 'u2',
+    });
+    expect(answer['rewound'], true);
+    await say('AFTER-IT', uuid: 'u3');
+    expect(times(asked.last.body, 'KEPT-FIRST'), 1);
+    expect(times(asked.last.body, 'TAKEN-BACK'), 0);
+    expect(times(asked.last.body, 'AFTER-IT'), 1);
+  });
+
+  test('messages sent while a turn runs go into it', () async {
+    await fill({'apiKey': 'k', 'models': 'm'});
+    await start('m');
+    hold = Completer<void>();
+    transport!.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'START'},
+    });
+    while (asked.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    for (final (uuid, text, priority) in [
+      ('u2', 'FOLLOW-UP', 'later'),
+      ('u3', 'STEERING', 'next'),
+      ('u4', 'CANCELLED', 'later'),
+      ('u5', '/compact', 'later'),
+    ]) {
+      transport!.write({
+        'type': 'user',
+        'uuid': uuid,
+        'priority': priority,
+        'message': {'role': 'user', 'content': text},
+      });
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final answer = await control({
+      'subtype': 'cancel_async_message',
+      'message_uuid': 'u4',
+    });
+    expect(answer['cancelled'], true);
+    hold!.complete();
+    // The command was left for a turn of its own.
+    for (var i = 0; i < 1000; i++) {
+      if (out.where((m) => m['type'] == 'result').length == 2) break;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(asked.length, 3);
+    expect(asked[1].body, contains('STEERING'));
+    expect(asked[1].body, isNot(contains('FOLLOW-UP')));
+    expect(times(asked[2].body, 'FOLLOW-UP'), 1);
+    expect(asked.last.body, isNot(contains('CANCELLED')));
+    final started = [
+      for (final m in out)
+        if (m['type'] == 'command_lifecycle' && m['state'] == 'started')
+          m['command_uuid'],
+    ];
+    expect(started, ['u1', 'u3', 'u2', 'u5']);
+    expect(out.where((m) => m['type'] == 'result').length, 2);
+  });
+
+  test(
+    'a fork goes on from pi\'s own copy, whole or before a message',
+    () async {
+      await fill({'apiKey': 'k', 'models': 'm'});
+      final file = p.join(temp.path, 'e2e.jsonl');
+      for (final (into, before) in [('whole', null), ('part', 'u2')]) {
+        final original = File(file);
+        await start(
+          'm',
+          file: file,
+          store: original.existsSync()
+              ? await SessionStore.resumeAsync(
+                  sessionId: 'e2e',
+                  cwd: temp.path,
+                  file: file,
+                )
+              : null,
+        );
+        if (before == null) {
+          await say('FIRST-ONE', uuid: 'u1');
+          await say('SECOND-ONE', uuid: 'u2');
+        }
+        // As the storage copies it: without the agent's sync notes.
+        final lines = original
+            .readAsLinesSync()
+            .where((l) => !l.contains('kernel-session'))
+            .toList();
+        final cut = before == null
+            ? lines.length
+            : lines.indexWhere((l) => l.contains('"uuid":"$before"'));
+        final path = p.join(temp.path, '$into.jsonl');
+        File(path).writeAsStringSync('${lines.take(cut).join('\n')}\n');
+        final answer = await control({
+          'subtype': 'fork_session',
+          'session_id': into,
+          'path': path,
+          'before': ?before,
+          'title': 'Fork',
+        });
+        expect(answer['forked'], true, reason: into);
+        transport!.close();
+        await start(
+          'm',
+          store: await SessionStore.resumeAsync(
+            sessionId: into,
+            cwd: temp.path,
+            file: path,
+          ),
+        );
+        await say('IN-THE-FORK');
+        final body = asked.last.body;
+        expect(times(body, 'FIRST-ONE'), 1);
+        expect(times(body, 'SECOND-ONE'), before == null ? 1 : 0);
+        // pi's own messages, not a summary of them.
+        expect(body, isNot(contains('began with another model')));
+        transport!.close();
+      }
+    },
+  );
+
+  test('the context size picked in BaoCode is the one pi has', () async {
+    await fill({'apiKey': 'k', 'models': 'm=64000'});
+    await manager.refreshPluginModels('pi');
+    expect(
+      [for (final c in manager.cachedContextsOf('pi')['*']!) c.id],
+      [
+        'default',
+        '200000',
+        '256000',
+        '300000',
+        '400000',
+        '500000',
+        '800000',
+        '1000000',
+      ],
+    );
+    await start('m');
+    Object? window() =>
+        (out.lastWhere((m) => m['subtype'] == 'context_usage')['usage']
+            as Map)['maxTokens'];
+    await say('ONE');
+    expect(window(), 64000);
+    for (final (size, tokens) in [('800000', 800000), ('default', 64000)]) {
+      await control({
+        'subtype': 'apply_flag_settings',
+        'settings': {'contextSize': size},
+      });
+      await say('AT-$size');
+      expect(window(), tokens);
+    }
   });
 }

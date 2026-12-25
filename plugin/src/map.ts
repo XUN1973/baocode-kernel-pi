@@ -14,6 +14,8 @@ const OWN_TOOLS: Record<string, string> = {
   Glob: "find",
   Grep: "grep",
   LS: "ls",
+  Agent: "agent",
+  Task: "agent",
 };
 
 /** pi's names of the workspace's tools; null for no limit. */
@@ -29,7 +31,7 @@ export function toolArgs(tools: string[] | null, mcp = false): string[] {
   if (!tools) return ["--tools", "+codemode"];
   const allowed = mcp ? [...tools, "mcp__*"] : tools;
   if (allowed.length > 0) return ["--tools", allowed.join(",")];
-  return ["--exclude-tools", "read,bash,edit,write,grep,find,ls,codemode,tool_search"];
+  return ["--exclude-tools", "read,bash,edit,write,grep,find,ls,codemode,tool_search,agent"];
 }
 
 /** The environment of pi: no credential that would give it another provider. */

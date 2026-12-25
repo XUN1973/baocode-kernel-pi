@@ -1,13 +1,13 @@
 import { rmSync } from "node:fs";
 import { findExecutable, resolveSpawnCommand, type AuxiliaryPromptParams, type HealthCheckResult, type KernelHostContext, type KernelOption, type ModelListResult, type PluginActionResult, type PluginActionSpec, type PluginStatusPanel, type PluginStatusRow } from "@baocode/kernel-sdk";
-import { applyModel, INSTALL_COMMAND, launchPi, sessionFiles } from "./launch.ts";
-import { addUsage } from "./map.ts";
+import { applyModel, conversationFiles, INSTALL_COMMAND, launchPi } from "./launch.ts";
+import { runOnce } from "./once.ts";
 import { findPi } from "./rpc.ts";
 import { readCache, updateCache } from "./cache.ts";
 import { addRow, providerCards } from "./page.ts";
 import { findModel, modelRef, readEntries } from "./providers.ts";
 import { chosenBash } from "./shell.ts";
-import { LEVELS, type Model, type Provider } from "./settings.ts";
+import { contextOptions, LEVELS, type Model, type Provider } from "./settings.ts";
 
 export { runAction } from "./page.ts";
 
@@ -143,7 +143,7 @@ export async function listModels(ctx: KernelHostContext): Promise<ModelListResul
       return { id: ref, label: model.id, ...(all.length > 1 ? { group: { id: entry, label: provider.name } } : {}) };
     }),
   );
-  return { models, effortsByModel, complete };
+  return { models, effortsByModel, defaultContexts: contextOptions(ctx.locale), complete };
 }
 
 /** Asks pi for the efforts of every model whose were not chosen by the user. */
@@ -174,10 +174,32 @@ export async function askLevels(ctx: KernelHostContext): Promise<void> {
   }
 }
 
-export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
-  await askLevels(ctx);
-  const { complete: _, ...result } = await listModels(ctx);
-  return result.models.length > 0 ? result : { models: [] }; // Not set up yet: the status and a turn say so.
+/** BaoCode waits five seconds for the models. */
+const LEVELS_MS = 3000;
+
+/**
+ * The models to pick from. pi is asked for their efforts, but the list never
+ * depends on it; without `refresh` only when some are not known yet.
+ */
+export async function getModels(ctx: KernelHostContext, refresh = true): Promise<ModelListResult> {
+  const list = async (): Promise<ModelListResult & { complete?: boolean }> => {
+    const { complete, ...result } = await listModels(ctx);
+    return result.models.length > 0 ? { ...result, complete } : { models: [], complete: true }; // Not set up yet: the status and a turn say so.
+  };
+  const { complete, ...known } = await list();
+  if (known.models.length === 0 || (complete && !refresh)) return known;
+  let answered = false;
+  const asked = askLevels(ctx)
+    .then(async () => {
+      if (!answered) return;
+      const { complete: _, ...late } = await list();
+      ctx.reportModelsUpdated(late);
+    })
+    .catch((error) => ctx.log("warn", `Efforts: ${error}`));
+  await Promise.race([asked, Bun.sleep(LEVELS_MS)]);
+  answered = true;
+  const { complete: _, ...result } = await list();
+  return result;
 }
 
 export async function installPi(ctx: KernelHostContext, signal: AbortSignal): Promise<PluginActionResult> {
@@ -195,7 +217,7 @@ export async function installPi(ctx: KernelHostContext, signal: AbortSignal): Pr
 export async function forgetSession(ctx: KernelHostContext, params: { sessionId: string; remoteSessionId?: string }) {
   for (const id of new Set([params.sessionId, params.remoteSessionId])) {
     if (!id || !/^[\w.-]+$/.test(id)) continue;
-    for (const file of sessionFiles(ctx.pluginDataDir, id)) rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 });
+    for (const file of conversationFiles(ctx.pluginDataDir, id)) rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -207,49 +229,22 @@ export async function auxiliaryPrompt(
 ) {
   signal.throwIfAborted();
   const chosen = await findModel(ctx, params.model);
-  const pi = await launchPi({
-    pluginDataDir: ctx.pluginDataDir,
-    env: ctx.env,
-    binaryPath: ctx.config.binaryPath,
-    cwd: params.cwd ?? ctx.dataDir,
-    session: null,
-    tools: [],
-    prompt: params.systemPrompt ?? "",
-    replacePrompt: true,
-    mcp: [],
+  return runOnce({
+    launch: {
+      pluginDataDir: ctx.pluginDataDir,
+      env: ctx.env,
+      binaryPath: ctx.config.binaryPath,
+      cwd: params.cwd ?? ctx.dataDir,
+      tools: [],
+      prompt: params.systemPrompt ?? "",
+      replacePrompt: true,
+      mcp: [],
+    },
+    provider: chosen.provider,
+    modelId: chosen.id,
+    effort: params.effort,
+    prompt: params.prompt,
+    signal,
+    limit: Bun.sleep(180_000).then(() => new Error("pi did not finish.")),
   });
-  const stop = () => pi.kill();
-  signal.addEventListener("abort", stop);
-  try {
-    signal.throwIfAborted();
-    const applied = await applyModel(pi, chosen.provider, chosen.id, params.effort, {});
-    let usage = {};
-    let failure: string | undefined;
-    const settled = new Promise<void>((resolve) => {
-      pi.onRecord = (record) => {
-        const message = record.message;
-        if (record.type === "message_end" && message?.role === "assistant") {
-          usage = addUsage(usage, message.usage, message.model);
-          failure = message.stopReason === "error" ? message.errorMessage : undefined;
-          if (message.provider !== applied.model.provider || message.model !== applied.model.id) {
-            failure = `pi answered with another model (${message.model}).`;
-          }
-        }
-        if (record.type === "agent_settled") resolve();
-      };
-    });
-    await pi.request({ type: "prompt", message: params.prompt });
-    const exit = await Promise.race([settled, pi.exited, Bun.sleep(180_000).then(() => new Error("pi did not finish."))]);
-    signal.throwIfAborted();
-    if (exit) throw exit;
-    if (failure) throw new Error(failure);
-    const { text } = await pi.request({ type: "get_last_assistant_text" });
-    return { text: String(text ?? ""), usage };
-  } catch (error) {
-    signal.throwIfAborted();
-    throw error;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    await pi.close();
-  }
 }

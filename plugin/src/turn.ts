@@ -1,4 +1,4 @@
-import type { CompactionNote, SessionEmitter, TurnUsage } from "@baocode/kernel-sdk";
+import type { AgentItem, CompactionNote, SessionEmitter, TurnUsage } from "@baocode/kernel-sdk";
 import { addUsage, toolKind, toolOutput, toolTarget } from "./map.ts";
 import type { PiRecord } from "./rpc.ts";
 
@@ -14,7 +14,7 @@ export class TurnView {
   private notices = 0;
 
   constructor(
-    private readonly turnId: string,
+    readonly turnId: string,
     private readonly emit: SessionEmitter,
   ) {}
 
@@ -106,6 +106,15 @@ export class TurnView {
 
   private calls = new Map<string, { name: string; args: Record<string, unknown> }>();
 
+  /** What is known of the agents at work, by their call. */
+  private agents = new Map<string, Partial<AgentItem>>();
+
+  /** Tells how the agent of a call is getting on. */
+  agent(callId: string, fields: Partial<AgentItem>): void {
+    this.agents.set(callId, { ...this.agents.get(callId), ...fields });
+    if (this.running.has(callId)) this.tool({ toolCallId: callId }, "running", "");
+  }
+
   private tool(event: PiRecord, status: "running" | "succeeded" | "failed", output: string, images: any[] = []): void {
     if (event.toolName) this.calls.set(event.toolCallId, { name: event.toolName, args: event.args ?? this.calls.get(event.toolCallId)?.args ?? {} });
     const call = this.calls.get(event.toolCallId);
@@ -117,6 +126,18 @@ export class TurnView {
         output,
         status,
         startedAt: this.running.get(event.toolCallId)?.startedAt,
+      });
+      return;
+    }
+    if (call.name === "agent") {
+      this.emit.agent(id, {
+        id: event.toolCallId,
+        description: String(call.args.description ?? ""),
+        prompt: String(call.args.prompt ?? ""),
+        status,
+        startedAt: this.running.get(event.toolCallId)?.startedAt,
+        ...this.agents.get(event.toolCallId),
+        ...(status === "running" ? {} : { result: output }),
       });
       return;
     }

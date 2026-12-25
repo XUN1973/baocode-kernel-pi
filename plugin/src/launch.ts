@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pickEffort, piEnv, toolArgs } from "./map.ts";
 import { writeExtension } from "./extension.ts";
@@ -10,12 +11,21 @@ export const INSTALL_COMMAND = "npm install -g --ignore-scripts @earendil-works/
 
 export const sessionsDir = (pluginDataDir: string) => join(pluginDataDir, "sessions");
 
-/** pi's session files of conversation `id`. */
-export function sessionFiles(pluginDataDir: string, id: string): string[] {
+/** pi's session files of session `id`. */
+export const sessionFiles = (pluginDataDir: string, id: string) => filesNamed(pluginDataDir, (name) => name.endsWith(`_${id}.jsonl`));
+
+/** The id of a session that starts anew in a conversation pi has a file of. */
+export const anotherId = (id: string) => `${id}.again-${randomUUID().slice(0, 8)}`;
+
+/** The files of session `id` and of those `anotherId` named after it. */
+export const conversationFiles = (pluginDataDir: string, id: string) =>
+  filesNamed(pluginDataDir, (name) => name.endsWith(`_${id}.jsonl`) || name.includes(`_${id}.again-`));
+
+function filesNamed(pluginDataDir: string, matches: (name: string) => boolean): string[] {
   const dir = sessionsDir(pluginDataDir);
   try {
     return (readdirSync(dir, { recursive: true }) as string[])
-      .filter((name) => name.endsWith(`_${id}.jsonl`))
+      .filter((name) => name.endsWith(".jsonl") && matches(name))
       .map((name) => join(dir, name));
   } catch {
     return [];
@@ -51,6 +61,8 @@ export interface Launch {
   prompt: string;
   replacePrompt?: boolean;
   mcp: unknown[];
+  /** Whether the model may hand work to agents (see `runOnce`). */
+  agents?: boolean;
   /** What its commands run in; null for the bash pi finds. */
   bash?: Bash | null;
   templates?: string[];
@@ -98,6 +110,7 @@ export async function launchPi(options: Launch): Promise<PiProcess> {
       replace: options.replacePrompt,
       tools: options.tools,
       mcp: options.mcp,
+      agents: options.agents === true,
     });
   } catch (error) {
     await pi.close(500);
@@ -108,6 +121,32 @@ export async function launchPi(options: Launch): Promise<PiProcess> {
 
 export async function command(pi: PiProcess, name: string, payload: unknown): Promise<void> {
   await pi.request({ type: "prompt", message: `/${name} ${JSON.stringify(payload)}` });
+}
+
+/**
+ * Copies a session within pi's own tree of it: all of its branch, or what came
+ * before turn `before`. Done by a pi of its own, as pi goes over to the copy.
+ * Returns the copy's id; null when pi has nothing to copy.
+ */
+export async function forkSession(options: Launch, before: string | undefined, title: string): Promise<string | null> {
+  const pi = await launchPi(options);
+  try {
+    let result: { cancelled: boolean };
+    if (before) {
+      const { entries } = await pi.request({ type: "get_entries" });
+      const mark = entries.findLast((e: any) => e.type === "custom" && e.customType === "baocode-turn" && e.data?.turn === before);
+      if (!mark) return null; // Not a turn of pi's, or of before turns were marked.
+      result = await pi.request({ type: "fork", entryId: mark.data.entry });
+    } else {
+      result = await pi.request({ type: "clone" });
+    }
+    if (result.cancelled) return null;
+    if (title.trim()) await pi.request({ type: "set_session_name", name: title.trim() });
+    const { sessionId, sessionFile } = await pi.request({ type: "get_state" });
+    return sessionFile && existsSync(sessionFile) ? sessionId : null;
+  } finally {
+    await pi.close();
+  }
 }
 
 /** A model as pi has it, with what pi's own catalogue knows of it. */

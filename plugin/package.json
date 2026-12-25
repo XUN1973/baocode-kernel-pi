@@ -1,6 +1,6 @@
 {
   "name": "baocode-kernel-pi",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "BaoCode agent plugin for the pi coding agent (pi --mode rpc)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -32,11 +32,15 @@
     "capabilities": [
       "model",
       "effort",
+      "contextSize",
       "commands",
       "context",
       "usage",
       "images",
       "rename",
+      "queue",
+      "fork",
+      "subagents",
       "watchEdits",
       "mcpServers",
       "auxiliary",

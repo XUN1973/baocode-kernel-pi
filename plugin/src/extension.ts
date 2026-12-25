@@ -90,8 +90,45 @@ export default function (pi: any) {
       for (const { name, ...server } of setup.mcp) {
         pi.registerMcpServer(name, { ...server, exposure: "direct" });
       }
+      if (setup.agents) pi.registerTool(agent);
     },
   });
+
+  // Marks in pi's tree which entry is the user's message of a turn of BaoCode's.
+  pi.registerCommand("baocode-turn", {
+    description: "BaoCode internal",
+    handler: async (args: string, ctx: any) => {
+      const { turn, timestamp } = JSON.parse(args);
+      const entry = ctx.sessionManager
+        .getBranch()
+        .findLast((e: any) => e.type === "message" && e.message.role === "user" && e.message.timestamp === timestamp);
+      if (entry) pi.appendEntry("baocode-turn", { turn, entry: entry.id });
+    },
+  });
+
+  // Run by the plugin, in a pi of its own: only it has the provider's key.
+  const agent = {
+    name: "agent",
+    label: "Agent",
+    description:
+      "Hand a self-contained task to an agent with a context of its own and the same tools, and get its final answer. " +
+      "It sees nothing of this conversation: put all it needs in the prompt. Call it several times at once for independent tasks.",
+    parameters: {
+      type: "object",
+      properties: {
+        description: { type: "string", description: "The task in 3-5 words" },
+        prompt: { type: "string", description: "The whole task" },
+      },
+      required: ["description", "prompt"],
+    },
+    execute: async (callId: string, params: any, signal: any, _update: any, ctx: any) => {
+      const answer = await ctx.ui.input("baocode:agent", JSON.stringify({ callId, prompt: params.prompt }), { signal });
+      if (answer === undefined) throw new Error("The agent was stopped.");
+      const { text, error } = JSON.parse(answer);
+      if (error) throw new Error(error);
+      return { content: [{ type: "text", text: text || "(No answer.)" }], details: {} };
+    },
+  };
 
   pi.registerCommand("baocode-provider", {
     description: "BaoCode internal",

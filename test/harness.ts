@@ -11,10 +11,14 @@ export interface Step {
   thinking?: string;
   tool?: string;
   args?: unknown;
+  /** Several calls at once. */
+  tools?: { tool: string; args: unknown }[];
   /** Stream slowly, or never answer. */
   slow?: boolean;
   hang?: boolean;
   status?: number;
+  /** The tokens the prompt is said to have. */
+  prompt?: number;
 }
 
 /** An OpenAI-compatible model that answers from `steps`. */
@@ -45,14 +49,15 @@ export function fakeModel(answer?: (body: any) => Step | undefined) {
                 }
               }
               if (step.thinking) out.enqueue(chunk({ role: "assistant", reasoning_content: step.thinking }));
-              if (step.tool) {
-                out.enqueue(chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } }] }));
+              const calls = step.tools ?? (step.tool ? [{ tool: step.tool, args: step.args }] : []);
+              if (calls.length > 0) {
+                out.enqueue(chunk({ role: "assistant", tool_calls: calls.map((call, index) => ({ index, id: `call_${requests.length}_${index}`, type: "function", function: { name: call.tool, arguments: JSON.stringify(call.args) } })) }));
                 out.enqueue(chunk({}, "tool_calls"));
               } else {
                 out.enqueue(chunk({ role: "assistant", content: step.text ?? "ok" }));
                 out.enqueue(chunk({}, "stop"));
               }
-              out.enqueue(event({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 5, total_tokens: 55 } }));
+              out.enqueue(event({ choices: [], usage: { prompt_tokens: step.prompt ?? 50, completion_tokens: 5, total_tokens: (step.prompt ?? 50) + 5 } }));
               out.enqueue(encoder.encode("data: [DONE]\n\n"));
               out.close();
             } catch {
@@ -153,7 +158,7 @@ export function session(box: ReturnType<typeof sandbox>, overrides: Partial<Kern
       end: mine.find((e) => e.type === "turnEnded"),
     };
   }
-  return { kernel, events, states, send, sessionId: () => states.find((s) => s.sessionId).sessionId as string };
+  return { kernel, kernelEmit: emit, events, states, send, sessionId: () => states.find((s) => s.sessionId).sessionId as string };
 }
 
 export async function until(check: () => boolean, ms = 15_000) {

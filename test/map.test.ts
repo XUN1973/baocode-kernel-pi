@@ -8,7 +8,7 @@ import { providerSetup, readBaseUrl, readModels, readProvider } from "../plugin/
 describe("mapping", () => {
   test("manifest", () => {
     expect(pkg.baocode).toMatchObject({ apiVersion: 2, id: "pi", protocolMode: "events", legacyKernelIds: [], supportsRemote: false });
-    for (const name of ["fork", "rewind"]) expect(pkg.baocode.capabilities).not.toContain(name);
+    expect(pkg.baocode.capabilities).not.toContain("rewind");
     expect(pkg.baocode.configSchema.apiKey.secret).toBe(true);
   });
 

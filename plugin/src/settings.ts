@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { KernelHostContext } from "@baocode/kernel-sdk";
+import type { KernelHostContext, KernelOption } from "@baocode/kernel-sdk";
 
 /** Where a model provider is and how to be let in. */
 export interface Connection {
@@ -19,6 +19,25 @@ export interface Provider extends Connection {
 
 /** Every effort level pi knows, lowest first. */
 export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * The context sizes to pick from, for every model: what a model really holds is
+ * not always known. BaoCode takes the first where none was picked.
+ */
+export const contextOptions = (locale: string | undefined): KernelOption[] => {
+  const say = sayIn(locale);
+  return [
+    { id: "default", label: say("Default", "默认"), description: say("The size set for the model, or pi's own", "模型设置的大小，没有时用 pi 的") },
+    ...[200, 256, 300, 400, 500, 800, 1000].map((k) => ({
+      id: `${k * 1000}`,
+      label: k === 1000 ? "1M" : `${k}K`,
+      description: say("When pi compacts; the model must hold as much", "决定 pi 何时压缩，以模型实际支持为准"),
+    })),
+  ];
+};
+
+/** The tokens of a picked size; undefined for the default. */
+export const contextTokens = (picked: string | undefined) => (/^[1-9]\d*$/.test(picked ?? "") ? Number(picked) : undefined);
 
 export interface Model {
   id: string;
