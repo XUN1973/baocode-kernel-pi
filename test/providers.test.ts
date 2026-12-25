@@ -280,6 +280,26 @@ test("the effort levels of a model are chosen in the window, and reach BaoCode a
   await again.close();
 }, 30_000);
 
+test("the window shows what upstream lists by now, and keeps what is there", async () => {
+  const { id } = await add();
+  answers = ["mine"];
+  await run(`manual:${id}`);
+  const ids = async () => (await readEntries(box.host)).at(-1)!.catalogue.map((m) => m.id);
+  const before = await ids();
+  list = { data: [{ id: "brand-new" }, { id: "b" }] };
+  const w = await openWindow(id);
+  const shown = w.rows.some((r) => r.id === "brand-new") ? JSON.stringify(w.rows) : await w.read();
+  expect(shown).toContain('"brand-new"');
+  expect(await ids()).toEqual([...before, "brand-new"]);
+  await w.close();
+  expect((await getModels(box.host)).models.map((m) => m.label)).toEqual(["mine"]);
+  // Upstream refuses: the window opens all the same.
+  list = null;
+  const again = await openWindow(id);
+  expect(again.rows).toHaveLength(before.length + 1);
+  await again.close();
+});
+
 test("a click is not kept waiting for pi or npm", async () => {
   const { id } = await add();
   await getStatus(box.host);

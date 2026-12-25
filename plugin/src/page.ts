@@ -242,7 +242,8 @@ async function addProvider(ctx: KernelHostContext, signal: AbortSignal): Promise
 }
 
 /** Until the window is closed: BaoCode ends a plugin that has nothing to do. */
-async function manageModels(ctx: KernelHostContext, { id, name }: Entry, signal: AbortSignal): Promise<void> {
+async function manageModels(ctx: KernelHostContext, entry: Entry, signal: AbortSignal): Promise<void> {
+  const { id, name } = entry;
   ctx.reportActionProgress(`models:${id}`, null, { en: "Choose models in the window; close it when done.", zh: "请在弹出的窗口里选择模型，完成后关闭窗口。" });
   const rows = async () => {
     const entry = (await readEntries(ctx)).find((e) => e.id === id);
@@ -257,6 +258,10 @@ async function manageModels(ctx: KernelHostContext, { id, name }: Entry, signal:
     await publishModels(ctx);
     ctx.reportStatusUpdated(await getStatus(ctx, true));
   };
+  const closed = new AbortController();
+  void addNewModels(ctx, entry, AbortSignal.any([signal, closed.signal])).catch((error) => {
+    if (!closed.signal.aborted && !signal.aborted) ctx.log("warn", `Upstream models: ${error}`);
+  });
   await showModels(
     ctx,
     {
@@ -273,7 +278,21 @@ async function manageModels(ctx: KernelHostContext, { id, name }: Entry, signal:
       watch: (refresh) => (refreshWindow = refresh),
     },
     signal,
-  );
+  ).finally(() => closed.abort());
+}
+
+/** Shows what upstream has come to list since. Takes nothing away: that is for "Fetch from upstream". */
+async function addNewModels(ctx: KernelHostContext, entry: Entry, signal: AbortSignal): Promise<void> {
+  if (!entry.connection) return;
+  const listed = await fetchModels(entry.connection, ctx.env, signal);
+  signal.throwIfAborted();
+  let added = false;
+  updateModels(ctx, entry.id, (models) => {
+    const fresh = listed.filter((l) => !models.some((m) => m.id === l.id));
+    added = fresh.length > 0;
+    return [...models, ...fresh];
+  });
+  if (added) refreshWindow?.();
 }
 
 async function fetchInto(ctx: KernelHostContext, entry: Entry, signal: AbortSignal): Promise<Outcome> {
