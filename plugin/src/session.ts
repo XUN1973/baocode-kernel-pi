@@ -55,7 +55,8 @@ const BUILTIN_COMMANDS = [{ name: "compact", description: "Compact the conversat
 
 export function createPiSession(ctx: KernelSessionContext): KernelSession {
   const env = ctx.host.env;
-  const stallMs = Number(env.BAOCODE_PI_STALL_MS) || 180_000;
+  // Some proxies hold a long answer back until it is whole, and pi itself gives up on a dead connection after 5 minutes.
+  const stallMs = Number(env.BAOCODE_PI_STALL_MS) || 900_000;
   const asked = ctx.resume?.id ?? ctx.sessionId;
   const named = asked && /^[A-Za-z0-9][\w.-]*[A-Za-z0-9]$/.test(asked) ? asked : randomUUID();
   // Not resumed, yet pi has files of it: the conversation was rewound, and they hold what was taken back.
