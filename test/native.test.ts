@@ -247,3 +247,38 @@ test("a message sent after another size was picked is left for a turn of its own
   expect(shown(s, "same") && !removed(s, "same")).toBe(true);
   expect(removed(s, "other")).toBe(true);
 });
+
+test("the context and each request are told as they happen, agents' and failed ones too", async () => {
+  answer = (body) => (JSON.stringify(body.messages).includes("CHILD") && !JSON.stringify(body.messages).includes("MAIN-TASK") ? { text: "child", prompt: 300 } : undefined);
+  model.steps.push(
+    { tool: "agent", args: { description: "Look", prompt: "CHILD" }, prompt: 1000 },
+    { text: "done", prompt: 2000 },
+  );
+  const s = start();
+  const turn = await s.send("MAIN-TASK");
+  const requests = s.events.filter((e: any) => e.type === "stats" && e.stats.request).map((e: any) => e.stats.request);
+  expect(requests.map((r: any) => [r.usage.inputTokens, r.usage.outputTokens, r.status, r.agent?.task])).toEqual([
+    [1000, 5, "ok", undefined],
+    [300, 5, "ok", "Look"],
+    [2000, 5, "ok", undefined],
+  ]);
+  for (const r of requests) expect(r.durationMs).toBeGreaterThanOrEqual(r.firstTokenMs ?? 0);
+  // The turn's total is that of its requests.
+  expect(turn.end.usage.inputTokens).toBe(3300);
+  // The first count comes before the turn is over, and is of the conversation, not of its agent.
+  const held = s.events.filter((e: any) => e.type === "usage").map((e: any) => e.usage.used);
+  expect(held[0]).toBe(1005);
+  expect(held.at(-1)).toBe(2005);
+  expect(held).not.toContain(305);
+  expect(await s.kernel.contextUsage!()).toMatchObject({ maxTokens: 100_000, totalTokens: 2005 });
+});
+
+test("a conversation opened again knows its context before its next turn", async () => {
+  model.steps.push({ text: "a", prompt: 7000 });
+  const first = start();
+  await first.send("ONE");
+  const id = first.states.findLast((p) => p.sessionId)!.sessionId!;
+  await first.kernel.dispose!();
+  const again = start({ resume: { id } } as any);
+  expect(await again.kernel.contextUsage!()).toMatchObject({ maxTokens: 100_000, totalTokens: 7005 });
+});

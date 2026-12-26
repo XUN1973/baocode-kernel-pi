@@ -122,7 +122,7 @@ export default function (pi: any) {
       required: ["description", "prompt"],
     },
     execute: async (callId: string, params: any, signal: any, _update: any, ctx: any) => {
-      const answer = await ctx.ui.input("baocode:agent", JSON.stringify({ callId, prompt: params.prompt }), { signal });
+      const answer = await ctx.ui.input("baocode:agent", JSON.stringify({ callId, description: params.description, prompt: params.prompt }), { signal });
       if (answer === undefined) throw new Error("The agent was stopped.");
       const { text, error } = JSON.parse(answer);
       if (error) throw new Error(error);

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { pickEffort, piEnv, toolArgs } from "./map.ts";
+import { contextOf, pickEffort, piEnv, toolArgs } from "./map.ts";
 import { writeExtension } from "./extension.ts";
 import { findPi, PiProcess } from "./rpc.ts";
 import { BAO_BASH_NOTE, type Bash, setShell } from "./shell.ts";
@@ -12,6 +12,23 @@ export const INSTALL_COMMAND = "npm install -g --ignore-scripts @earendil-works/
 export const sessionsDir = (pluginDataDir: string) => join(pluginDataDir, "sessions");
 
 /** pi's session files of session `id`. */
+/** What the model held at the last answer a session file has; null when that is not known. */
+export function savedContext(file: string | undefined): number | null {
+  if (!file) return 0;
+  for (const line of readFileSync(file, "utf8").trimEnd().split("\n").reverse()) {
+    if (!line.includes('"assistant"') && !line.includes('"compaction"')) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry.type === "compaction") return null;
+      const held = entry.type === "message" ? contextOf(entry.message) : null;
+      if (held !== null) return held;
+    } catch {
+      // A line still being written.
+    }
+  }
+  return 0;
+}
+
 export const sessionFiles = (pluginDataDir: string, id: string) => filesNamed(pluginDataDir, (name) => name.endsWith(`_${id}.jsonl`));
 
 /** The id of a session that starts anew in a conversation pi has a file of. */

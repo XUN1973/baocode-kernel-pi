@@ -66,7 +66,7 @@ describe("a turn", () => {
     expect(turn.end.interrupted).toBe(false);
     expect(turn.end.usage).toMatchObject({ model: "org/m1", inputTokens: 50, outputTokens: 5 });
     expect(turn.events.find((e) => e.type === "usage").usage).toMatchObject({ window: 100_000 });
-    expect(await s.kernel.contextUsage!()).toMatchObject({ window: 100_000 });
+    expect(await s.kernel.contextUsage!()).toMatchObject({ maxTokens: 100_000, totalTokens: 55 });
     expect(model.requests[0]!.body.model).toBe("org/m1");
   });
 

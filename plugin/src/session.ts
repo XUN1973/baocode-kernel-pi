@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { formatForeignBriefBody, type KernelSession, type KernelSessionContext, type KernelTurn, type SessionEmitter } from "@baocode/kernel-sdk";
 import { historyNote } from "./history.ts";
-import { anotherId, applyModel, command, conversationFiles, forkSession, launchPi, sessionFiles, type Applied, type Launch } from "./launch.ts";
-import { addUsage, piTools } from "./map.ts";
+import { anotherId, applyModel, command, conversationFiles, forkSession, launchPi, savedContext, sessionFiles, type Applied, type Launch } from "./launch.ts";
+import { addUsage, contextOf, piTools, requestMeter } from "./map.ts";
 import { runOnce } from "./once.ts";
 import type { PiProcess, PiRecord } from "./rpc.ts";
 import { findModel } from "./providers.ts";
@@ -42,6 +42,8 @@ interface Active {
   read: { turn: string; timestamp: number }[];
   /** Ends the turn's agents. */
   stop: AbortController;
+  /** Tells what each of its requests took. */
+  meter: (event: PiRecord) => void;
 }
 
 const imagesOf = (input: KernelTurn) =>
@@ -76,6 +78,8 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
   let disposed = false;
   /** The process already told the history its file does not have. */
   let told: PiProcess | null = null;
+  /** What the model held at its last answer, as far as known. */
+  let used: number | null = null;
 
   ctx.emit.state({ sessionId: id, commands: BUILTIN_COMMANDS });
 
@@ -149,6 +153,12 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
     if (turn.failure && record.type === "message_update") return;
     if (record.type === "message_start" && message?.role === "user") onRead(turn, message);
     turn.view.handle(record);
+    if (record.type === "compaction_end" && record.result?.usage && turn.applied) {
+      turn.view.usage = addUsage(turn.view.usage, record.result.usage, turn.applied.model.id);
+    }
+    turn.meter({ ...record, model: turn.applied?.model.id });
+    const held = record.type === "compaction_end" ? record.result?.estimatedTokensAfter : record.type === "message_end" ? contextOf(message) : null;
+    if (typeof held === "number" && turn.applied) tellContext(turn.applied.model.contextWindow, held);
     if (record.type === "agent_settled") turn.settle?.();
   }
 
@@ -199,7 +209,7 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
     const reply = (body: object) => from.write({ type: "extension_ui_response", id: record.id, ...body });
     const turn = active;
     if (!turn?.provider || turn.cancelled) return reply({ cancelled: true });
-    const { callId, prompt } = JSON.parse(record.placeholder);
+    const { callId, prompt, description } = JSON.parse(record.placeholder);
     const options = launchOptions();
     const running = new Set<string>();
     let hooks = 0;
@@ -214,6 +224,10 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
       }, Math.min(1000, stallMs / 4));
     });
     turn.view.agent(callId, { model: turn.applied!.model.id });
+    const meter = requestMeter(
+      (request) => ctx.emit.stats({ request }),
+      () => ({ effort: turn.applied!.effort, agent: { id: callId, task: description } }),
+    );
     try {
       const { text } = await runOnce({
         launch: { ...options, agents: false, tools: options.tools?.filter((name) => name !== "agent") ?? null },
@@ -225,6 +239,7 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
         limit,
         onRecord(child, event) {
           last = Date.now();
+          meter({ ...event, model: turn.applied!.model.id });
           if (event.type === "extension_ui_request") {
             hooks++;
             void onDialog(child, event).finally(() => hooks--);
@@ -306,18 +321,22 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
     }
   }
 
+  function tellContext(window: number, held: number): void {
+    used = held;
+    ctx.emit.state({ contextWindow: window });
+    ctx.emit.usage({ window, used });
+  }
+
   function reportContext(stats: any, after?: number): void {
     const usage = stats?.contextUsage;
-    const used = usage?.tokens ?? after;
-    if (usage?.contextWindow && typeof used === "number") {
-      ctx.emit.state({ contextWindow: usage.contextWindow });
-      ctx.emit.usage({ window: usage.contextWindow, used });
-    }
+    const held = usage?.tokens ?? after;
+    if (usage?.contextWindow && typeof held === "number") tellContext(usage.contextWindow, held);
   }
 
   async function run(input: KernelTurn, emit: SessionEmitter): Promise<void> {
     const startedAt = Date.now();
-    const turn: Active = { view: new TurnView(input.id, emit), cancelled: false, lastRecord: startedAt, hooks: 0, model, effort, context, open: false, joining: [], read: [], stop: new AbortController() };
+    const turn: Active = { view: new TurnView(input.id, emit), cancelled: false, lastRecord: startedAt, hooks: 0, model, effort, context, open: false, joining: [], read: [], stop: new AbortController(),
+      meter: requestMeter((request) => ctx.emit.stats({ request }), () => ({ effort: turn.applied?.effort })) };
     active = turn;
     emit.turnStarted(input.id);
     emit.userMessage(input.id, input);
@@ -456,9 +475,15 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
       if (pi?.alive) await pi.request({ type: "set_session_name", name });
     },
     async contextUsage() {
-      if (!pi?.alive) return null;
-      const { contextUsage: usage } = await pi.request({ type: "get_session_stats" });
-      return usage ? { window: usage.contextWindow, used: usage.tokens ?? 0 } : null;
+      // pi knows no window before a turn has given it its model, and no count right after a compaction.
+      const usage = pi?.alive ? (await pi.request({ type: "get_session_stats" })).contextUsage : null;
+      const held = (active ? used : null) ?? usage?.tokens ?? used ?? savedContext(sessionFiles(ctx.host.pluginDataDir, id)[0]);
+      const window =
+        active?.applied?.model.contextWindow ??
+        contextTokens(context) ??
+        (await findModel(ctx.host, model).then((m) => m.provider.models.find((x) => x.id === m.id)?.contextWindow, () => undefined)) ??
+        usage?.contextWindow;
+      return window && held !== null ? { maxTokens: window, totalTokens: held, categories: [] } : null;
     },
     release: close,
     restart: close,

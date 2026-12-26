@@ -1,4 +1,4 @@
-import type { ImageAttachment, ToolKind, TurnUsage } from "@baocode/kernel-sdk";
+import type { ImageAttachment, ModelRequest, ToolKind, TurnUsage } from "@baocode/kernel-sdk";
 
 /** `wanted` if pi has it, else the highest pi has. */
 export function pickEffort(wanted: string, levels: string[]): string {
@@ -76,6 +76,46 @@ export function toolOutput(result: any): { text: string; images: ImageAttachment
     images: blocks
       .filter((b) => b.type === "image")
       .map((b) => ({ data: b.data, mediaType: b.mimeType })),
+  };
+}
+
+/** What the model held once it had answered; null when the answer does not tell. */
+export function contextOf(message: any): number | null {
+  if (message?.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return null;
+  const u = message.usage;
+  return u?.totalTokens || (u?.input ?? 0) + (u?.output ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWrite ?? 0) || null;
+}
+
+/** Times the requests of one pi, and tells each as it is over. */
+export function requestMeter(tell: (request: ModelRequest) => void, about: () => Partial<ModelRequest>) {
+  let asked: number | undefined;
+  let first: number | undefined;
+  let compacting: number | undefined;
+  return (event: any): void => {
+    const now = Date.now();
+    const message = event.message;
+    const over = (startedAt: number, usage: any, model: string, rest: Partial<ModelRequest>) =>
+      tell({ ...about(), startedAt, durationMs: now - startedAt, usage: addUsage({}, usage, model), status: "ok", ...rest });
+    if (event.type === "turn_start") {
+      asked = now;
+      first = undefined;
+    } else if (event.type === "message_update") {
+      first ??= now;
+    } else if (event.type === "message_end" && message?.role === "assistant") {
+      const startedAt = asked ?? message.timestamp ?? now;
+      const failed = message.stopReason === "error";
+      over(startedAt, message.usage, message.model, {
+        ...(first === undefined ? {} : { firstTokenMs: first - startedAt }),
+        status: failed ? "failed" : message.stopReason === "aborted" ? "cancelled" : "ok",
+        ...(failed ? { error: message.errorMessage || "The model request failed." } : {}),
+      });
+      asked = undefined;
+    } else if (event.type === "compaction_start") {
+      compacting = now;
+    } else if (event.type === "compaction_end") {
+      if (event.result?.usage && event.model) over(compacting ?? now, event.result.usage, event.model, { compaction: true });
+      compacting = undefined;
+    }
   };
 }
 
