@@ -50,8 +50,15 @@ export function chosenBash(dataDir: string, platform: string = process.platform)
 export function setShell(agentDir: string, bash: Bash | null): void {
   const file = join(agentDir, "settings.json");
   const text = readText(file);
-  const { shellPath, ...rest } = text ? JSON.parse(text) : {};
-  if (shellPath === bash?.path) return;
+  let settings: Record<string, unknown> = {};
+  let damaged = false;
+  try {
+    if (text) settings = JSON.parse(text);
+  } catch {
+    damaged = true; // A power cut leaves zeros in it: written anew, as pi would not start with it.
+  }
+  const { shellPath, ...rest } = settings;
+  if (!damaged && shellPath === bash?.path) return;
   mkdirSync(agentDir, { recursive: true });
   writeFileSync(`${file}.tmp`, JSON.stringify({ ...rest, ...(bash ? { shellPath: bash.path } : {}) }, null, 2));
   renameSync(`${file}.tmp`, file);

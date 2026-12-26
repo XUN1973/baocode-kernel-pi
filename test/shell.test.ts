@@ -106,3 +106,21 @@ test.if(Boolean(real))("a command in BaoCode Bash is ended with the turn", async
   expect(existsSync(join(box.cwd, "late.txt"))).toBe(false);
   await s.kernel.dispose!();
 }, 30_000);
+
+test("a settings file a power cut filled with zeros is written anew", async () => {
+  const model = fakeModel();
+  const file = join(box.data, "agent", "settings.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.alloc(106));
+  fill(box, { baseUrl: model.url });
+  const s = session(box, { model: "org/m1" });
+  try {
+    const turn = await s.send("hi");
+    expect(turn.notices).toEqual([]);
+    expect(turn.text).toBe("ok");
+    JSON.parse(readFileSync(file, "utf8"));
+  } finally {
+    await s.kernel.dispose!();
+    model.stop();
+  }
+});
