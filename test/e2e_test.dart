@@ -24,8 +24,9 @@ import 'package:path/path.dart' as p;
 
 typedef _Asked = ({String path, Map<String, String> auth, String body});
 
-/// Answers each protocol's streaming request with the text `pong`.
-String _answer(String path) {
+/// Answers each protocol's streaming request with the text `pong`; in Chat
+/// Completions, a message of `WRITE <file>` first with a call that writes it.
+String _answer(String path, String body) {
   String events(List<Map<String, Object?>> list, {bool named = false}) => [
     for (final e in list)
       '${named ? 'event: ${e['type']}\n' : ''}data: ${jsonEncode(e)}\n\n',
@@ -139,6 +140,25 @@ String _answer(String path) {
       {'index': 0, 'delta': delta, 'finish_reason': finish},
     ],
   };
+  final file = RegExp(r'WRITE (\S+\.txt)').firstMatch(body)?.group(1);
+  if (file != null && !body.contains('"role":"tool"')) {
+    final call = {
+      'index': 0,
+      'id': 'call_1',
+      'type': 'function',
+      'function': {
+        'name': 'write',
+        'arguments': jsonEncode({'path': file, 'content': 'one\nTWO\n3\n4\n'}),
+      },
+    };
+    return '${events([
+      chunk({
+        'role': 'assistant',
+        'tool_calls': [call],
+      }, null),
+      chunk({}, 'tool_calls'),
+    ])}data: [DONE]\n\n';
+  }
   return '${events([
     chunk({'role': 'assistant', 'content': 'pong'}, null),
     {
@@ -178,7 +198,7 @@ void main() {
       ));
       await hold?.future;
       request.response.headers.set('content-type', 'text/event-stream');
-      request.response.write(_answer(request.uri.path));
+      request.response.write(_answer(request.uri.path, body));
       await request.response.close();
     });
     final kernels = p.join(temp.path, 'kernels');
@@ -590,5 +610,32 @@ void main() {
       await say('AT-$size');
       expect(window(), tokens);
     }
+  });
+
+  test('an edit reaches the chat with the lines it added and removed', () async {
+    await fill({'apiKey': 'k', 'models': 'm'});
+    File(p.join(temp.path, 'a.txt')).writeAsStringSync('one\ntwo\n3\n');
+    await start('m');
+    await say('WRITE a.txt');
+    final result =
+        out.singleWhere((m) => m['tool_use_result'] != null)['tool_use_result']
+            as Map;
+    expect(p.basename('${result['filePath']}'), 'a.txt');
+    // Told as it started: with pi's own input, not the lines of the diff.
+    final calls = [
+      for (final m in out)
+        if (m['type'] == 'assistant')
+          for (final b in (m['message'] as Map)['content'] as List)
+            if ((b as Map)['type'] == 'tool_use') b['input'] as Map,
+    ];
+    expect(calls.single['content'], 'one\nTWO\n3\n4\n');
+    expect(
+      [
+        for (final hunk in result['structuredPatch'] as List)
+          for (final line in (hunk as Map)['lines'] as List)
+            if (!'$line'.startsWith(' ')) line,
+      ],
+      ['-two', '+TWO', '+4'],
+    );
   });
 }

@@ -127,9 +127,36 @@ describe("a turn", () => {
       `before ${b} false`, `after ${b} true`,
     ]);
     expect(turn.tools.map((t) => [t.tool, t.kind, t.status])).toEqual([
-      ["write", "edit", "succeeded"], ["edit", "edit", "succeeded"], ["codemode", "other", "succeeded"], ["write", "edit", "succeeded"],
+      ["codemode", "other", "succeeded"],
     ]);
-    expect(turn.tools[3].callId).toContain("/");
+    expect(turn.items.filter((i) => i.t === "diff").map((d) => [d.directory, d.fileName, d.added, d.removed])).toEqual([
+      [box.cwd, "a.txt", 1, 0], [box.cwd, "a.txt", 1, 1], [box.cwd, "b.txt", 1, 0],
+    ]);
+  });
+
+  test("an edit shows as running first where BaoCode takes its diff after that", async () => {
+    box.env.BAOCODE_DIFF_ENDS_EDIT = "1";
+    const s = start();
+    model.steps.push({ tool: "write", args: { path: "a.txt", content: "one\n" } }, { text: "done" });
+    const { events } = await s.send("write");
+    const shown = events.filter((e) => e.type === "itemUpserted" && (e.item.t === "tool" || e.item.t === "diff"));
+    expect(shown.map((e) => [e.item.t, e.item.status])).toEqual([["tool", "running"], ["diff", undefined]]);
+    expect(new Set(shown.map((e) => e.id)).size).toBe(1);
+  });
+
+  test("a file written over shows what changed in it; an edit that failed is no diff", async () => {
+    const s = start();
+    writeFileSync(join(box.cwd, "a.txt"), "1\n2\n3\n4\n");
+    model.steps.push(
+      { tool: "write", args: { path: "a.txt", content: "1\ntwo\n3\n4\n5\n" } },
+      { tool: "edit", args: { path: "a.txt", edits: [{ oldText: "MISSING", newText: "x" }] } },
+      { text: "done" },
+    );
+    const turn = await s.send("write");
+    const diffs = turn.items.filter((i) => i.t === "diff");
+    expect(diffs.map((d) => [d.added, d.removed])).toEqual([[2, 1]]);
+    expect(diffs[0].lines).toContainEqual({ type: "added", lineNumber: 5, text: "5" });
+    expect(turn.tools.map((t) => [t.tool, t.status])).toEqual([["edit", "failed"]]);
   });
 
   test("a refused edit does not happen", async () => {

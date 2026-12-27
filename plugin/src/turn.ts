@@ -1,4 +1,4 @@
-import type { AgentItem, CompactionNote, SessionEmitter, TurnUsage } from "@baocode/kernel-sdk";
+import { type AgentItem, type CompactionNote, parseUnifiedDiff, type SessionEmitter, splitPath, type TurnUsage } from "@baocode/kernel-sdk";
 import { addUsage, toolKind, toolOutput, toolTarget } from "./map.ts";
 import type { PiRecord } from "./rpc.ts";
 
@@ -16,6 +16,8 @@ export class TurnView {
   constructor(
     readonly turnId: string,
     private readonly emit: SessionEmitter,
+    /** Whether BaoCode takes the diff of an edit it already shows as running. */
+    private readonly showsEdits = false,
   ) {}
 
   notice(kind: "error" | "warning" | "info" | "retry", text: string): void {
@@ -115,6 +117,14 @@ export class TurnView {
     if (this.running.has(callId)) this.tool({ toolCallId: callId }, "running", "");
   }
 
+  /** What the edits did, by their call. */
+  private patches = new Map<string, { path: string; patch: string }>();
+
+  /** Tells what an edit that is about to end did to its file. */
+  patched(callId: string, path: string, patch: string): void {
+    if (this.running.has(callId)) this.patches.set(callId, { path, patch });
+  }
+
   private tool(event: PiRecord, status: "running" | "succeeded" | "failed", output: string, images: any[] = []): void {
     if (event.toolName) this.calls.set(event.toolCallId, { name: event.toolName, args: event.args ?? this.calls.get(event.toolCallId)?.args ?? {} });
     const call = this.calls.get(event.toolCallId);
@@ -140,6 +150,16 @@ export class TurnView {
         ...(status === "running" ? {} : { result: output }),
       });
       return;
+    }
+    if (toolKind(call.name) === "edit") {
+      // Only a diff has its lines counted, and an older BaoCode keeps an item the kind it came as.
+      if (status === "running" && !this.showsEdits) return;
+      const done = this.patches.get(event.toolCallId);
+      if (status !== "running") this.patches.delete(event.toolCallId);
+      if (done && status === "succeeded") {
+        const diff = parseUnifiedDiff(done.patch);
+        if (diff.lines.length > 0) return this.emit.diff(id, { ...splitPath(done.path), ...diff });
+      }
     }
     this.emit.tool(id, {
       kind: toolKind(call.name),

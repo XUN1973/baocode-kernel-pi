@@ -271,7 +271,8 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
     const turn = active;
     if (turn) turn.hooks++;
     try {
-      const { phase, path } = JSON.parse(record.placeholder);
+      const { phase, path, callId, patch } = JSON.parse(record.placeholder);
+      if (patch) turn?.view.patched(callId, path, patch);
       // A cancelled turn edits nothing more.
       if (phase === "before" && turn?.cancelled) return reply({ cancelled: true });
       await (phase === "before" ? ctx.beforeEdit(path) : ctx.afterEdit(path));
@@ -336,7 +337,7 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
 
   async function run(input: KernelTurn, emit: SessionEmitter): Promise<void> {
     const startedAt = Date.now();
-    const turn: Active = { view: new TurnView(input.id, emit), cancelled: false, lastRecord: startedAt, hooks: 0, model, effort, context, open: false, joining: [], read: [], stop: new AbortController(),
+    const turn: Active = { view: new TurnView(input.id, emit, env.BAOCODE_DIFF_ENDS_EDIT === "1"), cancelled: false, lastRecord: startedAt, hooks: 0, model, effort, context, open: false, joining: [], read: [], stop: new AbortController(),
       meter: requestMeter((request) => ctx.emit.stats({ request }), () => ({ effort: turn.applied?.effort })) };
     active = turn;
     emit.turnStarted(input.id);

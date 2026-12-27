@@ -6,8 +6,10 @@ import { join } from "node:path";
  * pi's stdin, as the two commands below: never argv, the environment or a file.
  */
 const SOURCE = String.raw`// Written by the BaoCode pi plugin: changes are lost.
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import * as sdk from "@earendil-works/pi-coding-agent";
 
 export default function (pi: any) {
   let prompt = "";
@@ -157,8 +159,22 @@ export default function (pi: any) {
   const target = (path: string, cwd: string) =>
     resolve(cwd, path.replace(/^@/, "").replace(/^~(?=$|[\/\\])/, homedir()));
 
-  const host = (ctx: any, phase: string, path: string) =>
-    ctx.ui.input("baocode:edit", JSON.stringify({ phase, path }));
+  const host = (ctx: any, phase: string, path: string, rest: object = {}) =>
+    ctx.ui.input("baocode:edit", JSON.stringify({ phase, path, ...rest }));
+
+  // What the files being written had before, by call: pi tells a patch of its edits only.
+  const before = new Map<string, string>();
+
+  const patchOf = (event: any, path: string): string | undefined => {
+    const old = before.get(event.toolCallId);
+    before.delete(event.toolCallId);
+    if (event.isError) return undefined;
+    if (event.toolName === "edit") return event.details?.patch;
+    const text = event.input.content;
+    // Comparing more than this could take seconds.
+    if (old === undefined || typeof text !== "string" || (old && old.split("\n").length + text.split("\n").length > 6000)) return undefined;
+    return (sdk as any).generateUnifiedPatch?.(path, old, text);
+  };
 
   const edits = (event: any) =>
     (event.toolName === "write" || event.toolName === "edit") && typeof event.input?.path === "string";
@@ -169,12 +185,23 @@ export default function (pi: any) {
       return { block: true, reason: name + " is not available in this conversation." };
     }
     if (!edits(event)) return undefined;
-    const answer = await host(ctx, "before", target(event.input.path, ctx.cwd));
-    return answer === "ok" ? undefined : { block: true, reason: "BaoCode refused the edit." };
+    const path = target(event.input.path, ctx.cwd);
+    const answer = await host(ctx, "before", path);
+    if (answer !== "ok") return { block: true, reason: "BaoCode refused the edit." };
+    if (name === "write") {
+      try {
+        before.set(event.toolCallId, existsSync(path) ? readFileSync(path, "utf8") : "");
+      } catch {
+        // pi says what is wrong with it.
+      }
+    }
+    return undefined;
   });
 
   pi.on("tool_result", async (event: any, ctx: any) => {
-    if (edits(event)) await host(ctx, "after", target(event.input.path, ctx.cwd));
+    if (!edits(event)) return;
+    const path = target(event.input.path, ctx.cwd);
+    await host(ctx, "after", path, { callId: event.toolCallId, patch: patchOf(event, path) });
   });
 }
 `;
