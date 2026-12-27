@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { formatForeignBriefBody, type KernelSession, type KernelSessionContext, type KernelTurn, type SessionEmitter } from "@baocode/kernel-sdk";
+import { expandCommand, menu } from "./commands.ts";
 import { historyNote } from "./history.ts";
 import { anotherId, applyModel, command, conversationFiles, forkSession, launchPi, savedContext, sessionFiles, type Applied, type Launch } from "./launch.ts";
 import { addUsage, contextOf, piTools, requestMeter } from "./map.ts";
@@ -82,7 +82,7 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
   /** What the model held at its last answer, as far as known. */
   let used: number | null = null;
 
-  ctx.emit.state({ sessionId: id, commands: BUILTIN_COMMANDS });
+  ctx.emit.state({ sessionId: id, commands: menu(BUILTIN_COMMANDS, ctx.brief) });
 
   function launchOptions(): Omit<Launch, "session"> {
     const tools = piTools(ctx.workspace?.tools);
@@ -96,7 +96,6 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
       agents: !tools || tools.includes("agent"),
       prompt: ctx.brief ? (formatForeignBriefBody(ctx.brief) ?? "") : "",
       mcp: ctx.mcpServers,
-      templates: (ctx.brief?.commands ?? []).filter((c) => !c.isSkill && existsSync(c.path)).map((c) => c.path),
     };
   }
 
@@ -115,12 +114,15 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
       if (title) await next.request({ type: "set_session_name", name: title });
       const { commands } = await next.request({ type: "get_commands" });
       ctx.emit.state({
-        commands: [
-          ...BUILTIN_COMMANDS,
-          ...commands
-            .filter((c: any) => !c.name.startsWith("baocode-"))
-            .map((c: any) => ({ name: c.name, description: c.description })),
-        ],
+        commands: menu(
+          [
+            ...BUILTIN_COMMANDS,
+            ...commands
+              .filter((c: any) => !c.name.startsWith("baocode-"))
+              .map((c: any) => ({ name: c.name, description: c.description })),
+          ],
+          ctx.brief,
+        ),
       });
       return next;
     })().finally(() => (starting = null));
@@ -374,7 +376,8 @@ export function createPiSession(ctx: KernelSessionContext): KernelSession {
         return;
       }
       // Never let the user's text run the extension's own commands.
-      const text = input.text.startsWith("/baocode-") ? ` ${input.text}` : input.text;
+      const said = expandCommand(input.text, ctx.brief, id) ?? input.text;
+      const text = said.startsWith("/baocode-") ? ` ${said}` : said;
       const history =
         lost && told !== process
           ? historyNote((await ctx.host.readStoreChain(ctx.instanceId)).chain, applied.model.contextWindow * 2)

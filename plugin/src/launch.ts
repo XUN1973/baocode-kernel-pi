@@ -82,7 +82,6 @@ export interface Launch {
   agents?: boolean;
   /** What its commands run in; null for the bash pi finds. */
   bash?: Bash | null;
-  templates?: string[];
 }
 
 /** Starts pi with BaoCode's extension loaded and set up. */
@@ -107,7 +106,6 @@ export async function launchPi(options: Launch): Promise<PiProcess> {
     "--no-skills",
     "--no-prompt-templates",
     "--no-themes",
-    ...(options.templates ?? []).flatMap((path) => ["--prompt-template", path]),
     ...toolArgs(options.tools, options.mcp.length > 0),
     "--agent-dir", agent,
     "--session-dir", sessionsDir(options.pluginDataDir),
